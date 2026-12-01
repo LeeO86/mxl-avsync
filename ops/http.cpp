@@ -7,9 +7,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 namespace avsync {
@@ -37,6 +39,34 @@ std::string status_text(int status)
     case 503: return "Service Unavailable";
     default: return "Error";
     }
+}
+
+// A client may take this long per read or send before its connection is dropped, so a client
+// that connects and sends nothing, or reads its reply very slowly, cannot hold the server.
+constexpr int kReadTimeoutSeconds = 3;
+constexpr int kSendTimeoutSeconds = 2;
+// Connections served at the same time (one thread each); more get 503 at once.
+constexpr int kMaxConnections = 32;
+
+void set_timeout(int fd, int option, int seconds)
+{
+    timeval tv{};
+    tv.tv_sec = seconds;
+    setsockopt(fd, SOL_SOCKET, option, &tv, sizeof(tv));
+}
+
+// send() can take only part of the data (and stops at the send timeout): loop until all is sent.
+bool send_all(int fd, const std::string& data)
+{
+    size_t sent = 0;
+    while (sent < data.size()) {
+        const ssize_t n = send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+        if (n <= 0) {
+            return false;
+        }
+        sent += static_cast<size_t>(n);
+    }
+    return true;
 }
 
 } // namespace
@@ -70,6 +100,10 @@ void HttpServer::stop()
         close(listen_fd_);
         listen_fd_ = -1;
     }
+    // Connection threads end within the read + send timeouts; wait for them (they use this object).
+    for (int i = 0; i < 100 && active_.load() > 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
 }
 
 void HttpServer::serve(int port)
@@ -94,114 +128,140 @@ void HttpServer::serve(int port)
         listen_fd_ = -1;
         throw std::runtime_error("listen");
     }
+    // Each connection is served on its own thread: before, one connection at a time, so a client
+    // that connected and sent nothing (or read slowly) froze every request, /livez included.
     while (!stop_) {
         const int fd = accept(listen_fd_, nullptr, nullptr);
         if (fd < 0) {
             break;
         }
-        std::string data;
-        char buf[4096];
-        while (data.find("\r\n\r\n") == std::string::npos) {
-            const ssize_t n = recv(fd, buf, sizeof(buf), 0);
-            if (n <= 0) {
-                break;
-            }
-            data.append(buf, buf + n);
-            if (data.size() > 2 * 1024 * 1024) {
-                break;
-            }
-        }
-        HttpRequest request;
-        request.fd = fd;
-        const auto head_end = data.find("\r\n\r\n");
-        std::string head = head_end == std::string::npos ? data : data.substr(0, head_end);
-        std::string body = head_end == std::string::npos ? "" : data.substr(head_end + 4);
-        std::stringstream hs(head);
-        std::string start;
-        std::getline(hs, start);
-        if (!start.empty() && start.back() == '\r') {
-            start.pop_back();
-        }
-        std::stringstream ss(start);
-        std::string target;
-        ss >> request.method >> target;
-        const auto q = target.find('?');
-        request.path = q == std::string::npos ? target : target.substr(0, q);
-        request.query = q == std::string::npos ? "" : target.substr(q + 1);
-        std::string line;
-        while (std::getline(hs, line)) {
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            const auto colon = line.find(':');
-            if (colon != std::string::npos) {
-                request.headers[lower(line.substr(0, colon))] = line.substr(colon + 1 + (line.size() > colon + 1 && line[colon + 1] == ' ' ? 1 : 0));
-            }
-        }
-        int length = 0;
-        if (auto it = request.headers.find("content-length"); it != request.headers.end()) {
-            length = std::atoi(it->second.c_str());
-        }
-        if (length > 8 * 1024 * 1024) {
-            const char* too_large = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            send(fd, too_large, std::strlen(too_large), MSG_NOSIGNAL);
+        set_timeout(fd, SO_RCVTIMEO, kReadTimeoutSeconds);
+        set_timeout(fd, SO_SNDTIMEO, kSendTimeoutSeconds);
+        if (active_.load() >= kMaxConnections) {
+            send_all(fd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             close(fd);
             continue;
         }
-        while (static_cast<int>(body.size()) < length) {
-            const ssize_t n = recv(fd, buf, sizeof(buf), 0);
-            if (n <= 0) {
-                break;
-            }
-            body.append(buf, buf + n);
-        }
-        request.body = body.substr(0, static_cast<size_t>(std::max(0, length)));
-        const bool upgrade = request.headers.count("upgrade") && lower(request.headers["upgrade"]) == "websocket";
-        HttpResponse response{404, "application/json", "{\"error\":\"not found\"}", {}};
-        bool matched = false;
-        for (const auto& [method, path, handler] : routes_) {
-            if (method == request.method && (path == request.path || (!path.empty() && path.back() == '*' && request.path.rfind(path.substr(0, path.size() - 1), 0) == 0))) {
-                response = handler(request);
-                matched = true;
-                break;
-            }
-        }
-        if (upgrade && matched && response.status == 101) {
-            const std::string key = request.headers.count("sec-websocket-key") ? request.headers["sec-websocket-key"] : "";
-            std::ostringstream out;
-            out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
-                << websocket_accept(key) << "\r\n\r\n";
-            const std::string bytes = out.str();
-            send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL);
-            // One text frame with the current body, then close. Live pushes are the REST document.
-            const std::string payload = response.body;
-            std::string frame;
-            frame.push_back(static_cast<char>(0x81));
-            if (payload.size() < 126) {
-                frame.push_back(static_cast<char>(payload.size()));
-            } else {
-                frame.push_back(126);
-                frame.push_back(static_cast<char>((payload.size() >> 8) & 0xFF));
-                frame.push_back(static_cast<char>(payload.size() & 0xFF));
-            }
-            frame += payload;
-            send(fd, frame.data(), frame.size(), MSG_NOSIGNAL);
-            close(fd);
-            continue;
-        }
-        std::ostringstream out;
-        out << "HTTP/1.1 " << response.status << ' ' << status_text(response.status) << "\r\n";
-        out << "Content-Type: " << response.content_type << "\r\n";
-        out << "Content-Length: " << response.body.size() << "\r\n";
-        out << "Connection: close\r\n";
-        for (const auto& [name, value] : response.headers) {
-            out << name << ": " << value << "\r\n";
-        }
-        out << "\r\n" << response.body;
-        const std::string bytes = out.str();
-        send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL);
-        close(fd);
+        ++active_;
+        std::thread([this, fd] {
+            handle(fd);
+            --active_;
+        }).detach();
     }
+}
+
+void HttpServer::handle(int fd)
+{
+    std::string data;
+    char buf[4096];
+    while (data.find("\r\n\r\n") == std::string::npos) {
+        const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            break;
+        }
+        data.append(buf, buf + n);
+        if (data.size() > 2 * 1024 * 1024) {
+            break;
+        }
+    }
+    const auto head_end = data.find("\r\n\r\n");
+    if (head_end == std::string::npos) {
+        close(fd); // no complete request within the read timeout
+        return;
+    }
+    HttpRequest request;
+    request.fd = fd;
+    std::string head = head_end == std::string::npos ? data : data.substr(0, head_end);
+    std::string body = head_end == std::string::npos ? "" : data.substr(head_end + 4);
+    std::stringstream hs(head);
+    std::string start;
+    std::getline(hs, start);
+    if (!start.empty() && start.back() == '\r') {
+        start.pop_back();
+    }
+    std::stringstream ss(start);
+    std::string target;
+    ss >> request.method >> target;
+    const auto q = target.find('?');
+    request.path = q == std::string::npos ? target : target.substr(0, q);
+    request.query = q == std::string::npos ? "" : target.substr(q + 1);
+    std::string line;
+    while (std::getline(hs, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const auto colon = line.find(':');
+        if (colon != std::string::npos) {
+            request.headers[lower(line.substr(0, colon))] = line.substr(colon + 1 + (line.size() > colon + 1 && line[colon + 1] == ' ' ? 1 : 0));
+        }
+    }
+    int length = 0;
+    if (auto it = request.headers.find("content-length"); it != request.headers.end()) {
+        length = std::atoi(it->second.c_str());
+    }
+    if (length > 8 * 1024 * 1024) {
+        const char* too_large = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        send_all(fd, too_large);
+        close(fd);
+        return;
+    }
+    while (static_cast<int>(body.size()) < length) {
+        const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            break;
+        }
+        body.append(buf, buf + n);
+    }
+    request.body = body.substr(0, static_cast<size_t>(std::max(0, length)));
+    const bool upgrade = request.headers.count("upgrade") && lower(request.headers["upgrade"]) == "websocket";
+    HttpResponse response{404, "application/json", "{\"error\":\"not found\"}", {}};
+    bool matched = false;
+    for (const auto& [method, path, handler] : routes_) {
+        if (method == request.method && (path == request.path || (!path.empty() && path.back() == '*' && request.path.rfind(path.substr(0, path.size() - 1), 0) == 0))) {
+            std::lock_guard lock(handler_mu_); // only the handler; reading and sending run unlocked
+            response = handler(request);
+            matched = true;
+            break;
+        }
+    }
+    if (upgrade && matched && response.status == 101) {
+        const std::string key = request.headers.count("sec-websocket-key") ? request.headers["sec-websocket-key"] : "";
+        std::ostringstream out;
+        out << "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+            << websocket_accept(key) << "\r\n\r\n";
+        send_all(fd, out.str());
+        // One text frame with the current body, then close. Live pushes are the REST document.
+        const std::string payload = response.body;
+        std::string frame;
+        frame.push_back(static_cast<char>(0x81));
+        if (payload.size() < 126) {
+            frame.push_back(static_cast<char>(payload.size()));
+        } else if (payload.size() <= 0xFFFF) {
+            frame.push_back(126);
+            frame.push_back(static_cast<char>((payload.size() >> 8) & 0xFF));
+            frame.push_back(static_cast<char>(payload.size() & 0xFF));
+        } else {
+            frame.push_back(127); // 64-bit length; before, a payload over 64 KB went out broken
+            for (int shift = 56; shift >= 0; shift -= 8) {
+                frame.push_back(static_cast<char>((static_cast<uint64_t>(payload.size()) >> shift) & 0xFF));
+            }
+        }
+        frame += payload;
+        send_all(fd, frame);
+        close(fd);
+        return;
+    }
+    std::ostringstream out;
+    out << "HTTP/1.1 " << response.status << ' ' << status_text(response.status) << "\r\n";
+    out << "Content-Type: " << response.content_type << "\r\n";
+    out << "Content-Length: " << response.body.size() << "\r\n";
+    out << "Connection: close\r\n";
+    for (const auto& [name, value] : response.headers) {
+        out << name << ": " << value << "\r\n";
+    }
+    out << "\r\n" << response.body;
+    send_all(fd, out.str());
+    close(fd);
 }
 
 } // namespace avsync

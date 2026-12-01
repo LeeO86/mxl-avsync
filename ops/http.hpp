@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <map>
 #include <string>
 #include <vector>
@@ -32,9 +34,14 @@ public:
     void stop();
 
 private:
+    // One connection: read the request, run the handler, send the reply (own thread).
+    void handle(int fd);
+
     std::vector<std::tuple<std::string, std::string, Handler>> routes_;
     int listen_fd_ = -1;
-    bool stop_ = false;
+    std::atomic<bool> stop_{false};
+    std::atomic<int> active_{0}; // connections being served right now
+    std::mutex handler_mu_;      // handlers run one at a time, as before
 };
 
 std::map<std::string, std::string> query_map(const std::string& query);
