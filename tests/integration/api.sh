@@ -85,6 +85,8 @@ import json,sys
 s=json.load(sys.stdin)
 assert s["media_ready"] is False and s["input_state"] in ("waiting", "not_routed"), s
 '
+# A silent client and a client that never reads must not stall /livez and /metrics.
+python3 "$ROOT/tests/integration/slow_client.py" "$PORT" 10 /api/v1/events/ws
 kill -TERM "$pid"
 code=0
 wait "$pid" || code=$?

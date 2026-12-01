@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A silent or slow client no longer freezes the web and NMOS servers.** They served one connection at a time with no timeouts, so one connection that sent nothing (a browser opening a connection in advance, a dropped network link, a port scan) stopped every request, `/livez` included, until it closed, and the liveness probe then restarted the pod. A client that read a big reply slowly blocked them too. Now each connection is served on its own thread (up to 32 at once; more get 503), a request must arrive within 3 s and a reply must be taken within 2 s, and request handlers still run one at a time, as before. Replies are sent completely (before, one `send()` could send only part of a large reply), and a WebSocket message over 64 KB is framed correctly. New test `tests/integration/slow_client.py`.
+
 ## Hardware (in development)
 
 - Calibrator board v0.3 under `hardware/calibrator/` (signal contract in
