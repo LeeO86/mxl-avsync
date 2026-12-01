@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- **A silent or slow client no longer freezes the web and NMOS servers.** They served one connection at a time with no timeouts, so one connection that sent nothing (a browser opening a connection in advance, a dropped network link, a port scan) stopped every request, `/livez` included, until it closed, and the liveness probe then restarted the pod. A client that read a big reply slowly blocked them too. Now each connection is served on its own thread (up to 32 at once; more get 503), a request must arrive within 3 s and a reply must be taken within 2 s, and request handlers still run one at a time, as before. Replies are sent completely (before, one `send()` could send only part of a large reply), and a WebSocket message over 64 KB is framed correctly. New test `tests/integration/slow_client.py`.
-
 ## Hardware (in development)
 
 - Calibrator board v0.3 under `hardware/calibrator/` (signal contract in
@@ -14,6 +10,12 @@
   pair, 1 nF sensor filters. AVsync logo on both sides (gold ENIG copper, white silk,
   black mask), QR code to the project site. Board files CERN-OHL-P-2.0, firmware MIT.
   A first batch of 10 is ordered; not tested yet.
+
+## 2.2.1 (2026-12-01)
+
+Release notes: [docs/release-notes-2.2.1.md](docs/release-notes-2.2.1.md). Container only; the phone apps stay Mobile 2.2.0.
+
+- **A silent or slow client no longer freezes the web and NMOS servers.** They served one connection at a time with no timeouts, so one connection that sent nothing (a browser opening a connection in advance, a dropped network link, a port scan) stopped every request, `/livez` included, until it closed, and the liveness probe then restarted the pod. A client that read a big reply slowly blocked them too. Now each connection is served on its own thread (up to 32 at once; more get 503), a request must arrive within 3 s and a reply must be taken within 2 s, and request handlers still run one at a time, as before. Replies are sent completely (before, one `send()` could send only part of a large reply), and a WebSocket message over 64 KB is framed correctly. New test `tests/integration/slow_client.py`.
 
 ## 2.2.0 (2026-11-09) and Mobile 2.2.0 (2026-11-09)
 
