@@ -11,37 +11,42 @@
   black mask), QR code to the project site. Board files CERN-OHL-P-2.0, firmware MIT.
   A first batch of 10 is ordered; not tested yet.
 
-## [Unreleased]
+## 2.3.0 (2026-12-28)
 
-### Fixed
+Release notes: [docs/release-notes-2.3.0.md](docs/release-notes-2.3.0.md). Container only; the phone apps stay Mobile 2.2.0.
 
-- **One wrong request ended the process.** A `PUT /api/v1/config` with broken JSON, a value of the wrong type, an unknown key in an import, and even a plain `GET /api/v1/config/env` stopped the generator or analyzer, without a login. Now broken JSON or a wrong type gets 400, any other error in a handler 500, and both are logged as `request_failed`.
-- Settings changed over the API are checked with the same limits as at the start. Before, `AVSYNC_AUDIO_CHANNELS: -1` was accepted and ended the generator. New limit: `AVSYNC_AUDIO_CHANNEL` must not be negative.
-- A `domain_def.json` or `flow_def.json` of another writer with a field of the wrong type ended the analyzer. Such a flow is now left out. So are a link that points to itself, a directory without access and a `flow_def.json` that is not a file.
-- JSON with more than 64 open brackets is refused with 400. A very deep value ended the process.
-- **The analyzer stayed on a dead copy of a flow.** When the same domain id and flow id exist in two directories (an original and a mirror) and the one in use stops, the analyzer now moves to the one that runs, for video and audio each on its own. It never leaves a copy that runs.
-- The search for a restarted flow no longer waits for `AVSYNC_HOLD_MS`; it starts after 1 s without new data.
-- A flow with invalid files was opened again about 20 times per second. Now at most every 2 s, and the state is `no_signal` with the detail `flow is not valid`.
-
-- **`/readyz` went to 503 when the registry was lost**, although media went on. Now the node must be registered once since the start; after that the code stays 200 and `nmos_registered` shows the state. A 503 has a `reason`. The analyzer also waits for its result flow.
-- `NMOS_TAGS` was ignored. It is now added to the node and the device; a wrong value exits 78.
-- A sender that got `auto` in an IS-05 PATCH showed an empty domain and no flow on `/active`. It now shows its real ones.
-- `MXL_CLEANUP_ON_EXIT` left the domain behind when an earlier process (killed) or an init container had created it. Now the own domain is always removed, after the media has stopped and the NMOS node is gone. A directory with another domain below it, or with a flow that another process writes, is never removed, and nothing is removed after a failed start.
-- The end of the process waited up to 30 s for a registry that does not answer. Now at most about a third of `SHUTDOWN_TIMEOUT_S`.
-- Some wrong settings ended with 75 instead of 78, for example `AVSYNC_EVENT_RATE=4` with a timecode or the same port twice. The messages now name the setting. A number with other text behind it (`80x`) is refused.
-- An NMOS port in use by another NMOS function ended the process with 133 (a trap) instead of 75. `NMOS_PORT` and `NMOS_PORT` + 1 are now checked first.
-- Many open connections that send nothing took `/livez` and the web UI away. When all 32 places are taken, the connection that has waited longest without a request now makes room, or one that has been sending its request for more than 10 s; one that is being answered is never cut. The server also goes on after a failed `accept`.
-- When the output flows could not be made at the start, the function waited for ever. It now tries again once per second, for example until it has write access to the directory; the generator shows the state `waiting` with the reason.
-- A new instance that started while the old one with the same settings deleted its domain could stay without flows. The two now wait for each other with a lock on the domain directory.
-- `/metrics` rounded counters above one million.
-- A live change of `AVSYNC_AUDIO_CHANNELS` disturbed the sound of the running flow. This key, `AVSYNC_VIDEO_FORMAT` and `AVSYNC_RESULT_*` are now reported as `restart_required`.
-- The commit size hint of the audio flow was 2000 samples; it is now 720, the largest real commit.
+The container handles wrong input, replaced flows and overlapping instances better, and readiness no longer depends on the registry.
 
 ### Changed
 
-- `GET /widgets` also has `title`, `version` and `min_size`, and `params` is now a JSON Schema. The message `widget-size` also has `w` and `h`.
+- **`/readyz` stays 200 when the NMOS registry is lost later.** The node must be registered once since the start; after that `nmos_registered` and the metric `mxl_avsync_nmos_registry_up` show the state. A 503 has a `reason`. The analyzer also waits for its result flow.
+- **Wrong settings are refused more strictly.** A number with other text behind it (`80x`), a negative `AVSYNC_AUDIO_CHANNEL` and a wrong `NMOS_TAGS` end the start with 78. Some wrong settings ended with 75 instead of 78, for example `AVSYNC_EVENT_RATE=4` with a timecode or the same port twice. The messages name the setting.
+- **`NMOS_PORT` and `NMOS_PORT` + 1 must both be free**, else the start ends with 75. Before, a used NMOS port could end the process with 133.
+- **`MXL_CLEANUP_ON_EXIT` always removes the own domain**, also one that a killed process or an init container had created, after the media has stopped and the NMOS node is gone. A directory with another domain below it, or with a flow that another process writes, is never removed, and nothing is removed after a failed start.
+- `AVSYNC_AUDIO_CHANNELS`, `AVSYNC_VIDEO_FORMAT` and `AVSYNC_RESULT_*` are now reported as `restart_required`. A live change of the channels disturbed the sound of the running flow.
+- Settings changed over the API are checked with the same limits as at the start.
+- Malformed requests are refused with 400 (also JSON with more than 64 open brackets), and any other error in a handler gives 500; both are logged as `request_failed`.
+- `GET /widgets`: `params` is now a JSON Schema, and `title`, `version` and `min_size` are new. The message `widget-size` also has `w` and `h`.
+- The commit size hint of the audio flow is 720, the largest real commit (was 2000).
+
+### Fixed
+
+- **The analyzer stayed on a dead copy of a flow** when the same domain id and flow id exist in two directories (an original and a mirror). It now moves to the one that runs, for video and audio each on its own, and never leaves a copy that runs.
+- The search for a restarted flow no longer waits for `AVSYNC_HOLD_MS`; it starts after 1 s without new data.
+- A flow with invalid files was opened again about 20 times per second. Now at most every 2 s, and the state is `no_signal` with the detail `flow is not valid`.
+- Unreadable or invalid domains and flows of other writers are left out; they no longer end the analyzer.
+- When the output flows could not be made at the start, the function waited for ever. It now tries again once per second; the generator shows the state `waiting` with the reason.
+- A new instance that started while the old one with the same settings deleted its domain could stay without flows. The two now wait for each other.
+- Many open connections that send nothing took `/livez` and the web UI away. When all 32 places are taken, the connection that has waited longest without a request now makes room; one that is being answered is never cut.
+- The end of the process waited up to 30 s for a registry that does not answer. Now at most about a third of `SHUTDOWN_TIMEOUT_S`.
+- `NMOS_TAGS` was ignored. It is now added to the node and the device.
+- A sender that got `auto` in an IS-05 PATCH now shows its real domain and flow on `/active`.
+- `/metrics` rounded counters above one million.
+
+### Added
+
+- [docs/contract-conformance.md](docs/contract-conformance.md): the requirements for MXL media functions and how this version meets them.
 - The release workflow stops when the image version already exists or the release notes are missing, and the GitHub release shows the image digest.
-- New: [docs/contract-conformance.md](docs/contract-conformance.md).
 
 ## 2.2.1 (2026-12-01)
 
