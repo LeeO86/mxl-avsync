@@ -16,6 +16,7 @@ cleanup() {
   for pid in "${PIDS[@]}"; do
     wait "$pid" 2>/dev/null || true
   done
+  chmod 700 "$WORK/closed" 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -25,6 +26,12 @@ mkdir -p "$WORK/bad/x.mxl-flow" "$WORK/bad2"
 echo '{"id":"bad"}' > "$WORK/bad/domain_def.json"
 echo '{"id":"x","media_type":5,"frame_width":"w"}' > "$WORK/bad/x.mxl-flow/flow_def.json"
 echo '{"id":null}' > "$WORK/bad2/domain_def.json"
+mkdir -p "$WORK/bad/pipe.mxl-flow" "$WORK/closed"
+mkfifo "$WORK/bad/pipe.mxl-flow/flow_def.json"
+ln -s loop "$WORK/loop"
+ln -s l.mxl-flow "$WORK/bad/l.mxl-flow"
+ln -s "$WORK/closed/x" "$WORK/no-access"
+chmod 000 "$WORK/closed"
 
 GPORT=18990
 APORT=18992

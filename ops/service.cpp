@@ -1,6 +1,7 @@
 #include "service.hpp"
 
 #include "http.hpp"
+#include "json.hpp"
 #include "ptp.hpp"
 #include <iostream>
 #include "paths.hpp"
@@ -222,7 +223,7 @@ nlohmann::json source_emit_json(const Runtime& rt)
 // The emit offset tag of one IS-04 flow, or nothing.
 std::optional<double> emit_tag_of(const std::string& flow_json)
 {
-    const auto doc = nlohmann::json::parse(flow_json, nullptr, false);
+    const auto doc = parse_json(flow_json, false);
     if (!doc.is_object() || !doc.contains("tags") || !doc["tags"].is_object() || !doc["tags"].contains(kEmitOffsetTag)) return std::nullopt;
     const auto& values = doc["tags"][kEmitOffsetTag];
     if (!values.is_array() || values.empty() || !values[0].is_string()) return std::nullopt;
@@ -592,7 +593,7 @@ void install_web(HttpServer& http, Runtime& rt)
     http.add("PATCH", "/api/v1/generator", [&](const HttpRequest& request) {
         std::lock_guard lock(rt.mu);
         if (rt.config.role != "generator") return json_response({{"error", "not a generator"}}, 404);
-        auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
+        auto body = parse_json(request.body.empty() ? "{}" : request.body);
         nlohmann::json flat = nlohmann::json::object();
         if (body.contains("offset_ms")) flat["AVSYNC_AV_OFFSET_MS"] = std::to_string(body["offset_ms"].get<double>());
         if (body.contains("level_dbfs")) flat["AVSYNC_CHIRP_LEVEL_DBFS"] = std::to_string(body["level_dbfs"].get<double>());
@@ -801,7 +802,7 @@ void install_web(HttpServer& http, Runtime& rt)
             {"warn_min_ms", rt.config.warn_min_ms}, {"warn_max_ms", rt.config.warn_max_ms}, {"grade_events", rt.config.grade_events}});
     });
     http.add("PATCH", "/api/v1/grading", [&](const HttpRequest& request) {
-        auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
+        auto body = parse_json(request.body.empty() ? "{}" : request.body);
         nlohmann::json flat = nlohmann::json::object();
         auto put = [&](const char* json_key, const char* env_key) {
             if (body.contains(json_key)) flat[env_key] = std::to_string(body[json_key].get<double>());
@@ -841,7 +842,7 @@ void install_web(HttpServer& http, Runtime& rt)
         return response;
     });
     http.add("PUT", "/api/v1/config", [&](const HttpRequest& request) {
-        auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
+        auto body = parse_json(request.body.empty() ? "{}" : request.body);
         std::vector<std::string> restart;
         std::lock_guard lock(rt.mu);
         for (auto it = body.begin(); it != body.end(); ++it) {
@@ -859,7 +860,7 @@ void install_web(HttpServer& http, Runtime& rt)
         return json_response({{"version", 1}, {"secrets", false}, {"settings", config_settings(rt.config)}, {"routes", nlohmann::json::object()}});
     });
     http.add("POST", "/api/v1/config/import", [&](const HttpRequest& request) {
-        auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
+        auto body = parse_json(request.body.empty() ? "{}" : request.body);
         std::vector<std::string> skipped;
         std::lock_guard lock(rt.mu);
         try {
@@ -880,7 +881,7 @@ void install_web(HttpServer& http, Runtime& rt)
     });
     http.add("POST", "/api/v1/merge", [&](const HttpRequest& request) {
         try {
-            const auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
+            const auto body = parse_json(request.body.empty() ? "{}" : request.body);
             if (!body.contains("source") || !body.contains("destination")) {
                 return json_response({{"error", "source and destination results are required"}}, 400);
             }
@@ -1081,7 +1082,7 @@ void install_nmos(HttpServer& http, Runtime& rt)
             {"transport_params", {{{"mxl_domain_id", rt.config.mxl_output_domain_id}, {"mxl_flow_id", uuid_v5("mxl-avsync/" + rt.config.seed() + "/flow/video/" + rt.config.video_format)}}}}});
     });
     http.add("PATCH", "/x-nmos/connection/v1.1/single/receivers/*", [&](const HttpRequest& request) {
-        auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
+        auto body = parse_json(request.body.empty() ? "{}" : request.body);
         std::lock_guard lock(rt.mu);
         if (body.contains("master_enable") && body["master_enable"].is_boolean() && !body["master_enable"].get<bool>()) {
             rt.input_state = "not_routed";

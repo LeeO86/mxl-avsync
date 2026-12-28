@@ -4,7 +4,7 @@
 #include "picture.hpp"
 #include "report.hpp"
 
-#include <nlohmann/json.hpp>
+#include "json.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -853,8 +853,7 @@ int run_validate(const std::string& path, std::string& error)
             error = "cannot read " + path;
             return 78;
         }
-        nlohmann::json doc;
-        in >> doc;
+        const auto doc = parse_json(std::string(std::istreambuf_iterator<char>(in), {}));
         const std::string schema = doc.value("schema", doc.value("s", ""));
         if (schema != kManifestSchema && schema != kResultSchema && schema != kEventLogSchema && schema != kQrSchema) {
             error = "unknown schema";
