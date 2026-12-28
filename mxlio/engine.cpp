@@ -107,8 +107,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         return;
     }
     std::string error;
-    bool created_domain = false;
-    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, &error, &created_domain)) {
+    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, &error)) {
         MediaStatus status;
         status.state = "waiting";
         status.detail = error;
@@ -196,6 +195,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         std::string writer_profile = audio_config.audio_timecode;
         while (!stop.load() && !audio_stop.load()) {
             audio_config = callbacks.copy_config();
+            audio_config.audio_channels = config.audio_channels; // fixed: the flow has this many
             if (writer_rate != audio_config.event_rate || writer_profile != audio_config.audio_timecode) {
                 timecode_writer = AudioTimecodeWriter{};
                 writer_rate = audio_config.event_rate; writer_profile = audio_config.audio_timecode;
@@ -412,9 +412,6 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         audio_thread.join();
     }
     domain.close();
-    if (config.mxl_cleanup_on_exit && created_domain) {
-        remove_own_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id);
-    }
 }
 
 struct ResultCaption {
@@ -464,8 +461,7 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
         return;
     }
     std::string error;
-    bool created = false;
-    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, &error, &created)) {
+    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, &error)) {
         return;
     }
     Domain domain;
@@ -543,9 +539,6 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
         sleep_until_tai(time_of_index(pace, index + 1));
     }
     domain.close();
-    if (config.mxl_cleanup_on_exit && created) {
-        remove_own_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id);
-    }
 }
 
 bool acceptable_video(const FlowDesc& flow)

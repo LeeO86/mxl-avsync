@@ -161,7 +161,7 @@ bool path_on_tmpfs(const std::string& path)
     return mxlIsTmpFs(cursor.c_str(), &tmpfs) == MXL_STATUS_OK && tmpfs;
 }
 
-bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error, bool* created)
+bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error)
 {
     if (path.empty() || id.empty() || is_mirror_domain(path)) {
         if (error != nullptr) {
@@ -184,8 +184,7 @@ bool ensure_output_domain(const std::string& path, const std::string& id, int64_
         return false;
     }
     const auto def = std::filesystem::path(path) / "domain_def.json";
-    const bool was_absent = !std::filesystem::exists(def);
-    if (!was_absent) {
+    if (std::filesystem::exists(def)) {
         const std::string have = read_domain_id(def);
         if (have != id) {
             if (error != nullptr) {
@@ -201,9 +200,6 @@ bool ensure_output_domain(const std::string& path, const std::string& id, int64_
     if (!std::filesystem::exists(options)) {
         write_text(options, std::string("{\"urn:x-mxl:option:history_duration/v1.0\":") + std::to_string(history_ns) + "}\n");
     }
-    if (created != nullptr) {
-        *created = was_absent;
-    }
     return true;
 }
 
@@ -212,14 +208,15 @@ bool remove_own_domain(const std::string& path, const std::string& id)
     if (path.empty() || path == "/" || id.empty() || is_mirror_domain(path)) {
         return false;
     }
-    const auto def = std::filesystem::path(path) / "domain_def.json";
-    if (std::filesystem::exists(def)) {
-        const std::string have = read_domain_id(def);
-        if (have != id) {
-            return false;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it.depth() > 0 && it->path().filename() == "domain_def.json") {
+            return false; // another domain below: this is the MXL root
         }
     }
-    std::error_code ec;
+    if (ec || read_domain_id(std::filesystem::path(path) / "domain_def.json") != id) {
+        return false;
+    }
     std::filesystem::remove_all(path, ec);
     return !ec;
 }
@@ -425,7 +422,8 @@ bool Domain::create_audio_writer(const std::string& flow_id, const std::string& 
     mxlFlowWriter writer = nullptr;
     mxlFlowConfigInfo info{};
     bool created = false;
-    auto status = mxlCreateFlowWriter(as_instance(instance_), definition.c_str(), "{\"maxCommitBatchSizeHint\":2000}", &writer, &info, &created);
+    // One commit is a 10 ms block (480 samples), up to half a block more at the start of an event.
+    auto status = mxlCreateFlowWriter(as_instance(instance_), definition.c_str(), "{\"maxCommitBatchSizeHint\":720}", &writer, &info, &created);
     if (status != MXL_STATUS_OK || writer == nullptr) {
         if (error != nullptr) {
             *error = "audio flow writer failed for " + flow_id;

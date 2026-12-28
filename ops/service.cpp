@@ -69,6 +69,7 @@ struct Runtime {
     bool media_ready = false;
     bool media_live = true;
     bool nmos_registered = false;
+    bool nmos_was_registered = false; // at least once since the start; never false again
     uint64_t nmos_activations = 0;
     std::string input_state = "not_routed";
     std::vector<Measurement> events;
@@ -95,6 +96,7 @@ struct Runtime {
     std::string media_detail;
     std::string video_flow;
     std::string audio_flow;
+    bool result_wanted = false;
     std::string result_flow;
     std::string result_domain;
     int grain_rows = 0;
@@ -325,6 +327,7 @@ std::string metrics_text(Runtime& rt)
     const bool gen = rt.config.role == "generator";
     const bool ana = rt.config.role == "analyzer";
     std::ostringstream os;
+    os.precision(15); // the default of 6 rounds counters above a million
     os << "# HELP mxl_avsync_info Build information.\n# TYPE mxl_avsync_info gauge\n";
     os << "mxl_avsync_info{version=\"" << kAppVersion << "\",core_version=\"" << kCoreVersion << "\",mxl_revision=\"" << kMxlRevision
        << "\",role=\"" << rt.config.role << "\"} 1\n";
@@ -538,10 +541,22 @@ void install_web(HttpServer& http, Runtime& rt)
         // Route and signal health belong in status/metrics, outside this gate.
         const bool process_up = !g_stop && rt.media_live
             && std::chrono::steady_clock::now() - rt.heartbeat < std::chrono::seconds(5);
-        const bool outputs_created = rt.config.role != "generator"
-            || (!rt.video_flow.empty() && !rt.audio_flow.empty());
-        const bool ok = process_up && outputs_created && (!want_registry || rt.nmos_registered);
-        return json_response({{"ready", ok}, {"role", rt.config.role}, {"nmos_registered", rt.nmos_registered}}, ok ? 200 : 503);
+        bool outputs_created = !rt.video_flow.empty() && !rt.audio_flow.empty();
+        if (rt.config.role == "analyzer") {
+#ifdef AVSYNC_WITH_MXL
+            outputs_created = !rt.result_wanted || !rt.result_flow.empty();
+#else
+            outputs_created = true;
+#endif
+        }
+        const char* reason = !process_up ? "stopping, or the media engine does not run"
+            : !outputs_created ? "output flows not created"
+            : want_registry && !rt.nmos_was_registered ? "not registered in the NMOS registry yet"
+                                                       : "";
+        const bool ok = *reason == '\0';
+        nlohmann::json body = {{"ready", ok}, {"role", rt.config.role}, {"nmos_registered", rt.nmos_registered}};
+        if (!ok) body["reason"] = reason;
+        return json_response(body, ok ? 200 : 503);
     });
     http.add("GET", "/metrics", [&](const HttpRequest&) {
         return HttpResponse{200, "text/plain; version=0.0.4", metrics_text(rt), {}};
@@ -905,10 +920,12 @@ void install_web(HttpServer& http, Runtime& rt)
         std::lock_guard lock(rt.mu);
         nlohmann::json list = nlohmann::json::array();
         if (rt.config.role == "analyzer") {
-            list.push_back({{"id", "avsync"}, {"min_width", 240}, {"min_height", 120},
-                {"params", {{"latency", {{"type", "boolean"}, {"default", true}}}, {"trend", {{"type", "boolean"}, {"default", true}}}}}});
+            list.push_back({{"id", "avsync"}, {"title", "AV sync"}, {"version", kAppVersion}, {"min_size", {{"w", 240}, {"h", 120}}},
+                {"min_width", 240}, {"min_height", 120},
+                {"params", {{"type", "object"}, {"properties", {{"latency", {{"type", "boolean"}, {"default", true}}}, {"trend", {{"type", "boolean"}, {"default", true}}}}}}}});
         } else {
-            list.push_back({{"id", "generator"}, {"min_width", 240}, {"min_height", 80}, {"params", nlohmann::json::object()}});
+            list.push_back({{"id", "generator"}, {"title", "Test signal"}, {"version", kAppVersion}, {"min_size", {{"w", 240}, {"h", 80}}},
+                {"min_width", 240}, {"min_height", 80}, {"params", {{"type", "object"}, {"properties", nlohmann::json::object()}}}});
         }
         return json_response(list);
     });
@@ -975,7 +992,7 @@ std::string widget_html(Runtime& rt, const std::string& id, bool latency, bool t
             "const trend=" << (trend ? "true" : "false") << ";"
             "function post(message){parent.postMessage(message,'*');}"
             "post({type:'widget-ready',id:kind});"
-            "post({type:'widget-size',width:kind==='avsync'?240:80,height:kind==='avsync'?120:80});"
+            "const height=kind==='avsync'?120:80;post({type:'widget-size',w:240,h:height,width:240,height:height});"
             "const colours={pass:'#1f8a4c',warn:'#d9822b',fail:'#c4392a',invalid:'#6b7280'};"
             "async function tick(){"
             "if(kind==='generator'){"
@@ -1102,11 +1119,9 @@ void install_nmos(HttpServer& http, Runtime& rt)
 
 int run_service(Config config)
 {
-    if (config.role != "generator" && config.role != "analyzer") {
-        throw std::runtime_error("AVSYNC_ROLE must be generator or analyzer");
-    }
     Runtime rt;
     rt.config = std::move(config);
+    rt.result_wanted = rt.config.result_enable;
     rt.input_state = rt.config.role == "analyzer" ? "not_routed" : "running";
     if (rt.config.role == "generator") {
         // A picture uploaded before a restart stays in the state directory; draw it again.
@@ -1176,6 +1191,7 @@ int run_service(Config config)
                 const auto activations = nmos_node->activations();
                 std::lock_guard lock(rt.mu);
                 rt.nmos_registered = registered;
+                rt.nmos_was_registered |= registered;
                 rt.nmos_activations = activations;
             }
 #endif
@@ -1414,6 +1430,10 @@ int run_service(Config config)
     while (!g_stop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
+    // Order of a clean end: media, NMOS node, own domain.
+#ifdef AVSYNC_WITH_MXL
+    if (media.joinable()) media.join();
+#endif
 #ifdef AVSYNC_WITH_NMOS
     if (nmos_node) {
         nmos_node->stop();
@@ -1427,7 +1447,9 @@ int run_service(Config config)
     if (ptp.joinable()) ptp.join();
     if (emit.joinable()) emit.join();
 #ifdef AVSYNC_WITH_MXL
-    if (media.joinable()) media.join();
+    if (rt.config.mxl_cleanup_on_exit) {
+        remove_own_domain(rt.config.mxl_output_domain_dir, rt.config.mxl_output_domain_id);
+    }
 #endif
     if (error) std::rethrow_exception(error);
     return 143;

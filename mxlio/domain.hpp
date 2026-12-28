@@ -38,7 +38,7 @@ bool path_on_tmpfs(const std::string& path);
 
 // Creates the directory and writes domain_def.json and options.json only when they are absent.
 // An existing domain_def.json with a different id is left untouched.
-bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error, bool* created = nullptr);
+bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error);
 
 // Deletes path when its domain_def.json id matches. Refuses an empty path, "/", and a mismatched id.
 bool remove_own_domain(const std::string& path, const std::string& id);

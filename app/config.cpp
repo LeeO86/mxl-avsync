@@ -5,6 +5,7 @@
 #include "avsync/avsync.hpp"
 #include "uuid.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -50,7 +51,7 @@ double num(const std::string& text, const char* key)
 {
     char* end = nullptr;
     const double value = std::strtod(text.c_str(), &end);
-    if (end == text.c_str()) {
+    if (end == text.c_str() || *end != '\0') {
         throw std::runtime_error(std::string(key) + " is not a number");
     }
     return value;
@@ -109,6 +110,17 @@ std::string Config::label() const
 }
 
 namespace {
+nlohmann::json nmos_tags_value(const std::string& text)
+{
+    auto tags = nlohmann::json::parse(text.empty() ? "{}" : text, nullptr, false);
+    bool ok = tags.is_object();
+    for (auto it = tags.begin(); ok && it != tags.end(); ++it) {
+        ok = it->is_array() && std::all_of(it->begin(), it->end(), [](const nlohmann::json& value) { return value.is_string(); });
+    }
+    require(ok, "NMOS_TAGS must be a JSON object: tag name to list of strings");
+    return tags;
+}
+
 int event_rate_value(const std::string& value) {
     if (value != "1" && value != "2" && value != "4") throw std::runtime_error("AVSYNC_EVENT_RATE must be 1, 2 or 4");
     return std::stoi(value);
@@ -118,7 +130,8 @@ int event_rate_value(const std::string& value) {
 bool is_restart_key(const std::string& key)
 {
     return key == "AVSYNC_ROLE" || key == "AVSYNC_STATE_DIR" || key == "AVSYNC_CONFIG_FILE" || key == "AVSYNC_AUDIO_LEAD_MS" || key == "AVSYNC_VIDEO_LEAD_MS"
-        || key == "AVSYNC_AUDIO_WINDOW_MS" || key == "AVSYNC_PTP_STATUS_URL" || key == "AVSYNC_PTP_SOCKET" || key == "AVSYNC_CLOCK_MAX_ERROR_US" || key.rfind("MXL_", 0) == 0 || key.rfind("NMOS_", 0) == 0
+        || key == "AVSYNC_AUDIO_WINDOW_MS" || key == "AVSYNC_VIDEO_FORMAT" || key == "AVSYNC_AUDIO_CHANNELS" || key.rfind("AVSYNC_RESULT_", 0) == 0
+        || key == "AVSYNC_PTP_STATUS_URL" || key == "AVSYNC_PTP_SOCKET" || key == "AVSYNC_CLOCK_MAX_ERROR_US" || key.rfind("MXL_", 0) == 0 || key.rfind("NMOS_", 0) == 0
         || key.rfind("WEB_", 0) == 0 || key == "HOST_ID" || key == "WIDGET_FRAME_ANCESTORS" || key == "LOG_FORMAT" || key == "SHUTDOWN_TIMEOUT_S";
 }
 
@@ -140,13 +153,13 @@ void validate(const Config& config)
     require(config.audio_timecode == "legacy" || config.audio_timecode == "600" || config.audio_timecode == "1200", "AVSYNC_AUDIO_TIMECODE must be legacy, 600 or 1200");
     require(config.pattern == "test" || config.pattern == "calibration", "AVSYNC_PATTERN must be test or calibration");
     if (config.audio_timecode != "legacy") {
-        require(config.event_rate == 1 || config.event_rate == 2, "timecode supports 1 or 2 events/s");
-        require(config.audio_timecode != "600" || config.event_rate == 1, "600 baud requires 1 event/s");
-        require(config.chirp_ms == 30 && config.chirp_low_hz == 700 && config.chirp_high_hz == 2500, "timecode prefix is fixed at 30 ms / 700-2500 Hz");
+        require(config.event_rate == 1 || config.event_rate == 2, "AVSYNC_EVENT_RATE must be 1 or 2 with a timecode");
+        require(config.audio_timecode != "600" || config.event_rate == 1, "AVSYNC_EVENT_RATE must be 1 with AVSYNC_AUDIO_TIMECODE=600");
+        require(config.chirp_ms == 30 && config.chirp_low_hz == 700 && config.chirp_high_hz == 2500, "AVSYNC_CHIRP_MS, AVSYNC_CHIRP_LOW_HZ and AVSYNC_CHIRP_HIGH_HZ are fixed at 30, 700 and 2500 with a timecode");
     }
     require(config.event_rate == 1 || config.event_rate == 2 || config.event_rate == 4, "AVSYNC_EVENT_RATE must be 1, 2 or 4");
     require(config.chirp_ms >= 10 && config.chirp_ms <= 100, "AVSYNC_CHIRP_MS out of range");
-    require(config.chirp_low_hz >= 100 && config.chirp_high_hz <= 20000 && config.chirp_low_hz < config.chirp_high_hz, "chirp band");
+    require(config.chirp_low_hz >= 100 && config.chirp_high_hz <= 20000 && config.chirp_low_hz < config.chirp_high_hz, "AVSYNC_CHIRP_LOW_HZ and AVSYNC_CHIRP_HIGH_HZ out of range");
     require(config.audio_channels >= 1 && config.audio_channels <= 16, "AVSYNC_AUDIO_CHANNELS");
     require(config.audio_channel >= 0, "AVSYNC_AUDIO_CHANNEL must not be negative");
     require(config.offset_ms >= -500 && config.offset_ms <= 500, "AVSYNC_AV_OFFSET_MS");
@@ -154,11 +167,11 @@ void validate(const Config& config)
     require(emit_offset_valid(config.source_emit_video_ms) && emit_offset_valid(config.source_emit_audio_ms), "AVSYNC_SOURCE_EMIT_*_MS must be empty or a number from -1000 to 1000");
     require(config.video_lead_ms >= 0 && config.video_lead_ms <= 100, "AVSYNC_VIDEO_LEAD_MS must be 0-100");
     require(config.qr_period_ms >= 500 && config.qr_period_ms <= 5000, "AVSYNC_QR_PERIOD_MS");
-    require(config.title.size() <= 80 && config.source.size() <= 80 && config.subtitle.size() <= 80 && config.notes.size() <= 80, "free text longer than 80");
+    require(config.title.size() <= 80 && config.source.size() <= 80 && config.subtitle.size() <= 80 && config.notes.size() <= 80, "AVSYNC_TITLE, AVSYNC_SOURCE, AVSYNC_SUBTITLE and AVSYNC_NOTES must not be longer than 80");
     GradeWindows windows{config.pass_min_ms, config.pass_max_ms, config.warn_min_ms, config.warn_max_ms};
-    require(windows_valid(windows), "grade windows must satisfy warn_min <= pass_min <= 0 <= pass_max <= warn_max");
+    require(windows_valid(windows), "AVSYNC_WARN_*_MS and AVSYNC_PASS_*_MS must satisfy warn_min <= pass_min <= 0 <= pass_max <= warn_max");
     require(parse_video_format(config.video_format).has_value(), "AVSYNC_VIDEO_FORMAT");
-    require(config.web_port > 0 && config.nmos_port > 0 && config.web_port != config.nmos_port, "ports collide or are unset");
+    require(config.web_port > 0 && config.nmos_port > 0 && config.web_port != config.nmos_port, "WEB_PORT and NMOS_PORT must be set and different");
 }
 
 } // namespace
@@ -258,6 +271,7 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.nmos_dns_sd = parse_bool(pick("NMOS_DNS_SD", "false"));
     config.nmos_port = static_cast<int>(num(pick("NMOS_PORT", "3332"), "NMOS_PORT"));
     config.nmos_label = pick("NMOS_LABEL", "");
+    config.nmos_tags = nmos_tags_value(pick("NMOS_TAGS", "{}"));
     config.nmos_host_address = pick("NMOS_HOST_ADDRESS", "127.0.0.1");
     config.web_enable = parse_bool(pick("WEB_ENABLE", "true"));
     config.web_port = static_cast<int>(num(pick("WEB_PORT", "8180"), "WEB_PORT"));

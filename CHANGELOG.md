@@ -22,6 +22,23 @@
 - The search for a restarted flow no longer waits for `AVSYNC_HOLD_MS`; it starts after 1 s without new data.
 - A flow with invalid files was opened again about 20 times per second. Now at most every 2 s, and the state is `no_signal` with the detail `flow is not valid`.
 
+- **`/readyz` went to 503 when the registry was lost**, although media went on. Now the node must be registered once since the start; after that the code stays 200 and `nmos_registered` shows the state. A 503 has a `reason`. The analyzer also waits for its result flow.
+- `NMOS_TAGS` was ignored. It is now added to the node and the device; a wrong value exits 78.
+- A sender that got `auto` in an IS-05 PATCH showed an empty domain and no flow on `/active`. It now shows its real ones.
+- `MXL_CLEANUP_ON_EXIT` left the domain behind when an earlier process (killed) or an init container had created it. Now the own domain is always removed, after the media has stopped and the NMOS node is gone. A directory with another domain below it is never removed.
+- The end of the process waited up to 30 s for a registry that does not answer. Now at most about a third of `SHUTDOWN_TIMEOUT_S`.
+- Some wrong settings ended with 75 instead of 78, for example `AVSYNC_EVENT_RATE=4` with a timecode or the same port twice. The messages now name the setting. A number with other text behind it (`80x`) is refused.
+- An NMOS port in use by another NMOS function ended the process with 133 (a trap) instead of 75. `NMOS_PORT` and `NMOS_PORT` + 1 are now checked first.
+- `/metrics` rounded counters above one million.
+- A live change of `AVSYNC_AUDIO_CHANNELS` disturbed the sound of the running flow. This key, `AVSYNC_VIDEO_FORMAT` and `AVSYNC_RESULT_*` are now reported as `restart_required`.
+- The commit size hint of the audio flow was 2000 samples; it is now 720, the largest real commit.
+
+### Changed
+
+- `GET /widgets` also has `title`, `version` and `min_size`, and `params` is now a JSON Schema. The message `widget-size` also has `w` and `h`.
+- The release workflow stops when the image version already exists or the release notes are missing, and the GitHub release shows the image digest.
+- New: [docs/contract-conformance.md](docs/contract-conformance.md).
+
 ## 2.2.1 (2026-12-01)
 
 Release notes: [docs/release-notes-2.2.1.md](docs/release-notes-2.2.1.md). Container only; the phone apps stay Mobile 2.2.0.
