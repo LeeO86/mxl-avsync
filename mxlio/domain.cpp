@@ -12,7 +12,11 @@
 #include <fstream>
 #include <sstream>
 
+#include <iostream>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace avsync {
 namespace {
@@ -217,6 +221,23 @@ bool ensure_output_domain(const std::string& path, const std::string& id, int64_
     return true;
 }
 
+// MXL writers hold a shared lock on the flow's data file, readers none (mxlGarbageCollectFlows tests the same way).
+static bool has_active_writer(const std::string& path)
+{
+    for (const auto& flow : subdirectories(path)) {
+        const int fd = flow.extension() == ".mxl-flow" ? ::open((flow / "data").c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
+        if (fd < 0) {
+            continue;
+        }
+        const bool active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool remove_own_domain(const std::string& path, const std::string& id)
 {
     if (path.empty() || path == "/" || id.empty() || is_mirror_domain(path)) {
@@ -229,6 +250,11 @@ bool remove_own_domain(const std::string& path, const std::string& id)
         }
     }
     if (ec || read_domain_id(std::filesystem::path(path) / "domain_def.json") != id) {
+        return false;
+    }
+    if (has_active_writer(path)) {
+        std::cerr << nlohmann::json{{"level", "warn"}, {"event", "domain_cleanup_skipped"}, {"path", path},
+            {"reason", "another process writes a flow in it"}}.dump() << std::endl;
         return false;
     }
     std::filesystem::remove_all(path, ec);

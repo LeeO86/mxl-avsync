@@ -51,6 +51,7 @@ constexpr int kReadTimeoutSeconds = 3;
 constexpr int kSendTimeoutSeconds = 2;
 // Connections served at the same time (one thread each); more get 503 at once.
 constexpr int kMaxConnections = 32;
+constexpr int kRequestSeconds = 10; // after this, a body still on its way makes room when all places are taken
 
 void set_timeout(int fd, int option, int seconds)
 {
@@ -104,6 +105,10 @@ void HttpServer::stop()
         close(listen_fd_);
         listen_fd_ = -1;
     }
+    {
+        std::lock_guard lock(reading_mu_);
+        for (const auto& connection : reading_) shutdown(connection.fd, SHUT_RDWR);
+    }
     // Connection threads end within the read + send timeouts; wait for them (they use this object).
     for (int i = 0; i < 100 && active_.load() > 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -146,11 +151,14 @@ void HttpServer::serve(int port)
         set_timeout(fd, SO_SNDTIMEO, kSendTimeoutSeconds);
         bool full = active_.load() >= kMaxConnections;
         if (full) {
-            // The connection that has sent no request for the longest time makes room. One in use never does.
-            std::lock_guard lock(waiting_mu_);
-            if (!waiting_.empty() && active_.load() < 2 * kMaxConnections) {
-                shutdown(waiting_.front(), SHUT_RDWR); // its thread closes it
-                waiting_.pop_front();
+            // The oldest connection without a request makes room, or one that has been sending its body for
+            // too long. One that is being answered never does.
+            const auto late = std::chrono::steady_clock::now() - std::chrono::seconds(kRequestSeconds);
+            std::lock_guard lock(reading_mu_);
+            const auto oldest = std::find_if(reading_.begin(), reading_.end(), [&](const Reading& c) { return !c.head || c.since < late; });
+            if (oldest != reading_.end() && active_.load() < 2 * kMaxConnections) {
+                shutdown(oldest->fd, SHUT_RDWR); // its thread closes it
+                reading_.erase(oldest);
                 full = false;
             }
         }
@@ -161,8 +169,8 @@ void HttpServer::serve(int port)
         }
         ++active_;
         {
-            std::lock_guard lock(waiting_mu_);
-            waiting_.push_back(fd);
+            std::lock_guard lock(reading_mu_);
+            reading_.push_back({fd, std::chrono::steady_clock::now(), false});
         }
         std::thread([this, fd] {
             handle(fd);
@@ -185,14 +193,19 @@ void HttpServer::handle(int fd)
             break;
         }
     }
-    {
-        std::lock_guard lock(waiting_mu_);
-        waiting_.erase(std::remove(waiting_.begin(), waiting_.end(), fd), waiting_.end());
-    }
+    const auto reading_done = [&] {
+        std::lock_guard lock(reading_mu_);
+        std::erase_if(reading_, [&](const Reading& c) { return c.fd == fd; });
+    };
     const auto head_end = data.find("\r\n\r\n");
     if (head_end == std::string::npos) {
+        reading_done();
         close(fd); // no complete request within the read timeout
         return;
+    }
+    {
+        std::lock_guard lock(reading_mu_);
+        for (auto& connection : reading_) connection.head |= connection.fd == fd;
     }
     HttpRequest request;
     request.fd = fd;
@@ -225,6 +238,7 @@ void HttpServer::handle(int fd)
         length = std::atoi(it->second.c_str());
     }
     if (length > 8 * 1024 * 1024) {
+        reading_done();
         const char* too_large = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         send_all(fd, too_large);
         close(fd);
@@ -237,6 +251,7 @@ void HttpServer::handle(int fd)
         }
         body.append(buf, buf + n);
     }
+    reading_done();
     request.body = body.substr(0, static_cast<size_t>(std::max(0, length)));
     const bool upgrade = request.headers.count("upgrade") && lower(request.headers["upgrade"]) == "websocket";
     HttpResponse response{404, "application/json", "{\"error\":\"not found\"}", {}};

@@ -1448,7 +1448,7 @@ int run_service(Config config)
     if (ptp.joinable()) ptp.join();
     if (emit.joinable()) emit.join();
 #ifdef AVSYNC_WITH_MXL
-    if (rt.config.mxl_cleanup_on_exit) {
+    if (rt.config.mxl_cleanup_on_exit && !error) { // a failed start leaves the domain, another process may use it
         remove_own_domain(rt.config.mxl_output_domain_dir, rt.config.mxl_output_domain_id);
     }
 #endif

@@ -224,6 +224,40 @@ def main():
     code, _ = stop(process)
     check("a directory with another domain below is not removed", code == 143 and os.path.exists(f"{root}/other/domain_def.json"))
 
+    print("two instances with the same settings")
+    shared = f"{WORK}/mxl/shared"
+    files = lambda: sorted((name, os.stat(f"{shared}/{name}").st_ino) for name in os.listdir(shared) if name[0] != ".") if os.path.exists(shared) else []
+    first = start("generator", MXL_OUTPUT_DOMAIN_DIR=shared, **offline)
+    wait_for("writing", lambda: http(f"{API}/readyz")[0] == 200)
+    before = files()
+    second = subprocess.Popen([BIN, "serve"], env=environment("generator", MXL_OUTPUT_DOMAIN_DIR=shared, WEB_PORT="18920", **offline),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_for("the second one writes", lambda: http("http://127.0.0.1:18920/readyz")[0] == 200)
+    code, _ = stop(second)
+    check("the second one stops: the domain of the first one stays", code == 143 and files() == before, (code, files()))
+    code, _ = ends_with(MXL_OUTPUT_DOMAIN_DIR=shared, **offline)
+    check("the second one cannot start: the domain of the first one stays", code == 75 and files() == before, (code, files()))
+
+    print("32 clients that send a body slowly")
+    slow = [socket.create_connection(("127.0.0.1", WEB)) for _ in range(32)]
+    for client in slow:
+        client.sendall(b"PUT /api/v1/config HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n{")
+    begin, answered = time.monotonic(), None
+    while time.monotonic() - begin < 20 and answered is None:
+        for client in slow:
+            try:
+                client.sendall(b" ")
+            except OSError:
+                pass
+        time.sleep(1)
+        try:
+            answered = time.monotonic() - begin if http(f"{API}/livez")[0] == 200 else None
+        except (OSError, ValueError):
+            pass
+    check(f"livez answers after {answered or 0:.0f} s", answered is not None and answered < 13)
+    code, seconds = stop(first)
+    check(f"SIGTERM with slow clients ends in {seconds:.1f} s, own domain removed", code == 143 and seconds < 5 and not os.path.exists(shared), code)
+
     print("exit codes")
     for name, extra in {"NMOS_TAGS": {"NMOS_TAGS": '{"a":"b"}'}, "AVSYNC_EVENT_RATE": {"AVSYNC_EVENT_RATE": "4"},
                         "NMOS_PORT": {"NMOS_PORT": str(WEB)}, "WEB_PORT": {"WEB_PORT": "80x"}, "AVSYNC_ROLE": {"role": "none"}}.items():

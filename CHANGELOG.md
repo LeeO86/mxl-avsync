@@ -26,11 +26,11 @@
 - **`/readyz` went to 503 when the registry was lost**, although media went on. Now the node must be registered once since the start; after that the code stays 200 and `nmos_registered` shows the state. A 503 has a `reason`. The analyzer also waits for its result flow.
 - `NMOS_TAGS` was ignored. It is now added to the node and the device; a wrong value exits 78.
 - A sender that got `auto` in an IS-05 PATCH showed an empty domain and no flow on `/active`. It now shows its real ones.
-- `MXL_CLEANUP_ON_EXIT` left the domain behind when an earlier process (killed) or an init container had created it. Now the own domain is always removed, after the media has stopped and the NMOS node is gone. A directory with another domain below it is never removed.
+- `MXL_CLEANUP_ON_EXIT` left the domain behind when an earlier process (killed) or an init container had created it. Now the own domain is always removed, after the media has stopped and the NMOS node is gone. A directory with another domain below it, or with a flow that another process writes, is never removed, and nothing is removed after a failed start.
 - The end of the process waited up to 30 s for a registry that does not answer. Now at most about a third of `SHUTDOWN_TIMEOUT_S`.
 - Some wrong settings ended with 75 instead of 78, for example `AVSYNC_EVENT_RATE=4` with a timecode or the same port twice. The messages now name the setting. A number with other text behind it (`80x`) is refused.
 - An NMOS port in use by another NMOS function ended the process with 133 (a trap) instead of 75. `NMOS_PORT` and `NMOS_PORT` + 1 are now checked first.
-- Many open connections that send nothing took `/livez` and the web UI away. When all 32 places are taken, the connection that has waited longest without a request now makes room; one in use is never cut. The server also goes on after a failed `accept`.
+- Many open connections that send nothing took `/livez` and the web UI away. When all 32 places are taken, the connection that has waited longest without a request now makes room, or one that has been sending its request for more than 10 s; one that is being answered is never cut. The server also goes on after a failed `accept`.
 - `/metrics` rounded counters above one million.
 - A live change of `AVSYNC_AUDIO_CHANNELS` disturbed the sound of the running flow. This key, `AVSYNC_VIDEO_FORMAT` and `AVSYNC_RESULT_*` are now reported as `restart_required`.
 - The commit size hint of the audio flow was 2000 samples; it is now 720, the largest real commit.

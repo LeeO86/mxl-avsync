@@ -40,7 +40,7 @@ bool path_on_tmpfs(const std::string& path);
 // An existing domain_def.json with a different id is left untouched.
 bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error);
 
-// Deletes path when its domain_def.json id matches. Refuses an empty path, "/", and a mismatched id.
+// Deletes path when its domain_def.json id matches. Keeps it while another process writes a flow in it. Refuses an empty path, "/", and a mismatched id.
 bool remove_own_domain(const std::string& path, const std::string& id);
 
 bool flow_file_id(const std::string& domain_path, const std::string& flow_id, FlowFileId* id);

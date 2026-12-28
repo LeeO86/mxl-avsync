@@ -138,6 +138,12 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     size_t max_write = 0;
     if (!domain.create_video_writer(video_id, video_flow_json(video_id, "AVSync Test Video", description, *format), &pace, &grain_rows, &error)
         || !domain.create_audio_writer(audio_id, audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels), &max_write, &error)) {
+        if (!std::filesystem::exists(config.mxl_output_domain_dir + "/domain_def.json") && !stop.load()) {
+            domain.close(); // an ending process with the same settings removed the domain just now
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            run_generator(stop, callbacks);
+            return;
+        }
         MediaStatus status;
         status.state = "waiting";
         status.detail = error;
@@ -472,6 +478,11 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
     const std::string flow_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/result/" + config.result_format);
     Rate pace = format.frame;
     if (!domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), &pace, &error)) {
+        if (!std::filesystem::exists(config.mxl_output_domain_dir + "/domain_def.json") && !stop.load()) {
+            domain.close(); // as in run_generator
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            run_result_writer(stop, callbacks, caption);
+        }
         return;
     }
     if (callbacks.set_result) {

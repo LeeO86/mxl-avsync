@@ -569,7 +569,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/avsync-<seed-short>` | restart |
 | `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 of the seed | restart |
 | `MXL_HISTORY_DURATION_NS` | 200000000 | restart (new domain only) |
-| `MXL_CLEANUP_ON_EXIT` (remove the own output domain at a clean end; never a directory with another id or with another domain below) | `false` | restart |
+| `MXL_CLEANUP_ON_EXIT` (remove the own output domain at a clean end; never a directory with another id, with another domain below or with a flow that another process writes, and not after a failed start) | `false` | restart |
 | `NMOS_ENABLE` | `true` | restart |
 | `NMOS_REGISTRY_ADDRESS` / `NMOS_REGISTRY_PORT` | empty / 3210 | restart |
 | `NMOS_QUERY_ADDRESS` / `NMOS_QUERY_PORT` | registry address / registry port + 1 | restart |
