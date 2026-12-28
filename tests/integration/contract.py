@@ -224,6 +224,27 @@ def main():
     code, _ = stop(process)
     check("a directory with another domain below is not removed", code == 143 and os.path.exists(f"{root}/other/domain_def.json"))
 
+    for name, flows in (("generator", ("video_flow", "audio_flow")), ("analyzer", ("result_flow",))):
+        locked = f"{WORK}/mxl/locked-{name}"
+        os.makedirs(locked)
+        os.chmod(locked, 0o555)
+        process = start(name, MXL_OUTPUT_DOMAIN_DIR=locked, **offline)
+        stack = lambda: sum(int(line.split()[1]) for line in open(f"/proc/{process.pid}/status") if line.startswith("VmData"))
+        time.sleep(3)
+        lines, size = len(open(f"{WORK}/log-{name}.txt").readlines()), stack()
+        time.sleep(6)
+        status = http(f"{API}/api/v1/status")[1]
+        waiting = name == "analyzer" or (status["input_state"] == "waiting" and "no write access" in status["detail"])
+        check(f"{name}, output directory without write access: alive, not ready, with the reason", waiting and http(f"{API}/livez")[0] == 200
+              and http(f"{API}/readyz")[0] == 503, status)
+        check("  no log line per try, no growing memory", len(open(f"{WORK}/log-{name}.txt").readlines()) == lines and stack() - size < 1024, stack() - size)
+        os.chmod(locked, 0o755)
+        wait_for("access given back", lambda: http(f"{API}/readyz")[0] == 200, 5)
+        status = http(f"{API}/api/v1/status")[1]
+        check("  the flows appear when the access is given back", all(status[flow] for flow in flows), status)
+        code, _ = stop(process)
+        check("  clean end", code == 143 and not os.path.exists(locked), code)
+
     print("two instances with the same settings")
     shared = f"{WORK}/mxl/shared"
     files = lambda: sorted((name, os.stat(f"{shared}/{name}").st_ino) for name in os.listdir(shared) if name[0] != ".") if os.path.exists(shared) else []

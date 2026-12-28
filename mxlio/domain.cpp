@@ -201,9 +201,21 @@ bool ensure_output_domain(const std::string& path, const std::string& id, int64_
         }
         return false;
     }
+    if (::access(path.c_str(), R_OK | W_OK | X_OK) != 0) {
+        if (error != nullptr) {
+            *error = "no write access to MXL domain " + path;
+        }
+        return false;
+    }
     const auto def = std::filesystem::path(path) / "domain_def.json";
     if (std::filesystem::exists(def)) {
         const std::string have = read_domain_id(def);
+        if (have.empty()) {
+            if (error != nullptr) {
+                *error = "no id in " + def.string();
+            }
+            return false;
+        }
         if (have != id) {
             if (error != nullptr) {
                 *error = "domain " + path + " already has id " + have

@@ -31,6 +31,7 @@
 - Some wrong settings ended with 75 instead of 78, for example `AVSYNC_EVENT_RATE=4` with a timecode or the same port twice. The messages now name the setting. A number with other text behind it (`80x`) is refused.
 - An NMOS port in use by another NMOS function ended the process with 133 (a trap) instead of 75. `NMOS_PORT` and `NMOS_PORT` + 1 are now checked first.
 - Many open connections that send nothing took `/livez` and the web UI away. When all 32 places are taken, the connection that has waited longest without a request now makes room, or one that has been sending its request for more than 10 s; one that is being answered is never cut. The server also goes on after a failed `accept`.
+- When the output flows could not be made at the start, the function waited for ever. It now tries again once per second, for example until it has write access to the directory; the generator shows the state `waiting` with the reason.
 - `/metrics` rounded counters above one million.
 - A live change of `AVSYNC_AUDIO_CHANNELS` disturbed the sound of the running flow. This key, `AVSYNC_VIDEO_FORMAT` and `AVSYNC_RESULT_*` are now reported as `restart_required`.
 - The commit size hint of the audio flow was 2000 samples; it is now 720, the largest real commit.
