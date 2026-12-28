@@ -17,7 +17,8 @@
 
 - **One wrong request ended the process.** A `PUT /api/v1/config` with broken JSON, a value of the wrong type, an unknown key in an import, and even a plain `GET /api/v1/config/env` stopped the generator or analyzer, without a login. Now broken JSON or a wrong type gets 400, any other error in a handler 500, and both are logged as `request_failed`.
 - Settings changed over the API are checked with the same limits as at the start. Before, `AVSYNC_AUDIO_CHANNELS: -1` was accepted and ended the generator. New limit: `AVSYNC_AUDIO_CHANNEL` must not be negative.
-- A `domain_def.json` or `flow_def.json` of another writer with a field of the wrong type ended the analyzer. Such a flow is now left out.
+- A `domain_def.json` or `flow_def.json` of another writer with a field of the wrong type ended the analyzer. Such a flow is now left out. So are a link that points to itself, a directory without access and a `flow_def.json` that is not a file.
+- JSON with more than 64 open brackets is refused with 400. A very deep value ended the process.
 - **The analyzer stayed on a dead copy of a flow.** When the same domain id and flow id exist in two directories (an original and a mirror) and the one in use stops, the analyzer now moves to the one that runs, for video and audio each on its own. It never leaves a copy that runs.
 - The search for a restarted flow no longer waits for `AVSYNC_HOLD_MS`; it starts after 1 s without new data.
 - A flow with invalid files was opened again about 20 times per second. Now at most every 2 s, and the state is `no_signal` with the detail `flow is not valid`.

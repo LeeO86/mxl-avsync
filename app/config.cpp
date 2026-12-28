@@ -3,6 +3,7 @@
 #include "config.hpp"
 
 #include "avsync/avsync.hpp"
+#include "json.hpp"
 #include "uuid.hpp"
 
 #include <algorithm>
@@ -112,7 +113,7 @@ std::string Config::label() const
 namespace {
 nlohmann::json nmos_tags_value(const std::string& text)
 {
-    auto tags = nlohmann::json::parse(text.empty() ? "{}" : text, nullptr, false);
+    auto tags = parse_json(text.empty() ? "{}" : text, false);
     bool ok = tags.is_object();
     for (auto it = tags.begin(); ok && it != tags.end(); ++it) {
         ok = it->is_array() && std::all_of(it->begin(), it->end(), [](const nlohmann::json& value) { return value.is_string(); });
@@ -187,8 +188,7 @@ Config load_config(const std::map<std::string, std::string>& extra)
     {
         std::ifstream in(path);
         if (in) {
-            nlohmann::json doc;
-            in >> doc;
+            const auto doc = parse_json(std::string(std::istreambuf_iterator<char>(in), {}));
             if (doc.is_object()) {
                 for (auto it = doc.begin(); it != doc.end(); ++it) {
                     if (it.value().is_string()) {

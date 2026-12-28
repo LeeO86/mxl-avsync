@@ -88,7 +88,7 @@ add_test(NAME core COMMAND avsync-core-tests)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(avsync-clock-tests tests/unit/test_clock.cpp ops/ptp.cpp)
-    target_include_directories(avsync-clock-tests PRIVATE core/include ops third_party third_party/doctest)
+    target_include_directories(avsync-clock-tests PRIVATE core/include ops util third_party third_party/doctest)
     target_compile_definitions(avsync-clock-tests PRIVATE AVSYNC_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
     target_link_libraries(avsync-clock-tests PRIVATE pthread)
     target_compile_options(avsync-clock-tests PRIVATE -Wall -Wextra)
@@ -129,7 +129,7 @@ if(FFMPEG_FOUND AND NOT AVSYNC_CORE_ONLY)
         app/report.cpp
         app/file_tool.cpp
     )
-    target_include_directories(avsync-file PUBLIC generator app core/include third_party third_party/nayuki)
+    target_include_directories(avsync-file PUBLIC generator app util core/include third_party third_party/nayuki)
     target_compile_definitions(avsync-file PUBLIC AVSYNC_ICON_PATH="${CMAKE_SOURCE_DIR}/web/icon.png")
     target_link_libraries(avsync-file PUBLIC avsync-core ZXing::ZXing PkgConfig::FFMPEG)
     if(AVSYNC_BUILD_TESTFILE_TOOL)
