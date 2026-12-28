@@ -38,9 +38,23 @@ bool path_on_tmpfs(const std::string& path);
 
 // Creates the directory and writes domain_def.json and options.json only when they are absent.
 // An existing domain_def.json with a different id is left untouched.
-bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error, bool* created = nullptr);
+bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error);
 
-// Deletes path when its domain_def.json id matches. Refuses an empty path, "/", and a mismatched id.
+// Held while flows are made in a domain directory or the directory is deleted, so that two instances never do both at once.
+class DomainLock {
+public:
+    DomainLock() = default;
+    ~DomainLock();
+    DomainLock(const DomainLock&) = delete;
+    DomainLock& operator=(const DomainLock&) = delete;
+    // False when the lock is not free (wait = false) or path was deleted meanwhile.
+    bool take(const std::string& path, bool wait);
+
+private:
+    int fd_ = -1;
+};
+
+// Deletes path when its domain_def.json id matches. Keeps it while another process writes or makes a flow in it. Refuses an empty path, "/", and a mismatched id.
 bool remove_own_domain(const std::string& path, const std::string& id);
 
 bool flow_file_id(const std::string& domain_path, const std::string& flow_id, FlowFileId* id);

@@ -12,7 +12,11 @@
 #include <fstream>
 #include <sstream>
 
+#include <iostream>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace avsync {
 namespace {
@@ -175,7 +179,7 @@ bool path_on_tmpfs(const std::string& path)
     return mxlIsTmpFs(cursor.c_str(), &tmpfs) == MXL_STATUS_OK && tmpfs;
 }
 
-bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error, bool* created)
+bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error)
 {
     if (path.empty() || id.empty() || is_mirror_domain(path)) {
         if (error != nullptr) {
@@ -197,10 +201,21 @@ bool ensure_output_domain(const std::string& path, const std::string& id, int64_
         }
         return false;
     }
+    if (::access(path.c_str(), R_OK | W_OK | X_OK) != 0) {
+        if (error != nullptr) {
+            *error = "no write access to MXL domain " + path;
+        }
+        return false;
+    }
     const auto def = std::filesystem::path(path) / "domain_def.json";
-    const bool was_absent = !std::filesystem::exists(def);
-    if (!was_absent) {
+    if (std::filesystem::exists(def)) {
         const std::string have = read_domain_id(def);
+        if (have.empty()) {
+            if (error != nullptr) {
+                *error = "no id in " + def.string();
+            }
+            return false;
+        }
         if (have != id) {
             if (error != nullptr) {
                 *error = "domain " + path + " already has id " + have
@@ -215,10 +230,40 @@ bool ensure_output_domain(const std::string& path, const std::string& id, int64_
     if (!std::filesystem::exists(options)) {
         write_text(options, std::string("{\"urn:x-mxl:option:history_duration/v1.0\":") + std::to_string(history_ns) + "}\n");
     }
-    if (created != nullptr) {
-        *created = was_absent;
-    }
     return true;
+}
+
+// MXL writers hold a shared lock on the flow's data file, readers none (mxlGarbageCollectFlows tests the same way).
+static bool has_active_writer(const std::string& path)
+{
+    for (const auto& flow : subdirectories(path)) {
+        const int fd = flow.extension() == ".mxl-flow" ? ::open((flow / "data").c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
+        if (fd < 0) {
+            continue;
+        }
+        const bool active = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+        ::close(fd);
+        if (active) {
+            return true;
+        }
+    }
+    return false;
+}
+
+DomainLock::~DomainLock()
+{
+    if (fd_ >= 0) {
+        ::close(fd_);
+    }
+}
+
+bool DomainLock::take(const std::string& path, bool wait)
+{
+    fd_ = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    struct stat locked{};
+    struct stat now{};
+    return fd_ >= 0 && ::flock(fd_, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 && ::fstat(fd_, &locked) == 0
+        && ::stat(path.c_str(), &now) == 0 && locked.st_dev == now.st_dev && locked.st_ino == now.st_ino;
 }
 
 bool remove_own_domain(const std::string& path, const std::string& id)
@@ -226,14 +271,21 @@ bool remove_own_domain(const std::string& path, const std::string& id)
     if (path.empty() || path == "/" || id.empty() || is_mirror_domain(path)) {
         return false;
     }
-    const auto def = std::filesystem::path(path) / "domain_def.json";
-    if (std::filesystem::exists(def)) {
-        const std::string have = read_domain_id(def);
-        if (have != id) {
-            return false;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it.depth() > 0 && it->path().filename() == "domain_def.json") {
+            return false; // another domain below: this is the MXL root
         }
     }
-    std::error_code ec;
+    if (ec || read_domain_id(std::filesystem::path(path) / "domain_def.json") != id) {
+        return false;
+    }
+    DomainLock lock;
+    if (!lock.take(path, false) || has_active_writer(path)) {
+        std::cerr << nlohmann::json{{"level", "warn"}, {"event", "domain_cleanup_skipped"}, {"path", path},
+            {"reason", "another process writes a flow in it"}}.dump() << std::endl;
+        return false;
+    }
     std::filesystem::remove_all(path, ec);
     return !ec;
 }
@@ -437,7 +489,8 @@ bool Domain::create_audio_writer(const std::string& flow_id, const std::string& 
     mxlFlowWriter writer = nullptr;
     mxlFlowConfigInfo info{};
     bool created = false;
-    auto status = mxlCreateFlowWriter(as_instance(instance_), definition.c_str(), "{\"maxCommitBatchSizeHint\":2000}", &writer, &info, &created);
+    // One commit is a 10 ms block (480 samples), up to half a block more at the start of an event.
+    auto status = mxlCreateFlowWriter(as_instance(instance_), definition.c_str(), "{\"maxCommitBatchSizeHint\":720}", &writer, &info, &created);
     if (status != MXL_STATUS_OK || writer == nullptr) {
         if (error != nullptr) {
             *error = "audio flow writer failed for " + flow_id;

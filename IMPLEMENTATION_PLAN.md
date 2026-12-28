@@ -1395,7 +1395,7 @@ Deviations and choices:
   point in `docs/calibrator.md`).
 - Constants still 0: buzzer delay, display path difference. Camera mode
   subtracts 1.5 cm sound travel.
-- Decided (Adrian, 2026-11-08): the analysers subtract the sender calibration
+- Decided (maintainer, 2026-11-08): the analysers subtract the sender calibration
   once in core (`Pairer::set_sender_calibration`), keep the raw value
   (`raw_av_offset_ms` / `rawOffsetMs`) and the calibration next to it. The
   phone's analyser calibration stays in the app (`liveView`), so nothing is

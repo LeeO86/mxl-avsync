@@ -95,6 +95,37 @@ void calibration_audio(Rate pace, uint64_t first, float* mono, size_t count, dou
     }
 }
 
+// create makes the flow writers. An ending process with the same settings may delete the domain just now, hence the lock.
+template <typename Create>
+bool make_output_flows(Domain& domain, const Config& config, std::string* error, Create create)
+{
+    const auto ensure = [&] {
+        return ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, error);
+    };
+    if (!ensure()) {
+        return false;
+    }
+    DomainLock lock;
+    if (!lock.take(config.mxl_output_domain_dir, true)) {
+        *error = "MXL domain " + config.mxl_output_domain_dir + " was deleted meanwhile";
+        return false;
+    }
+    if (!ensure() || !domain.open(config.mxl_output_domain_dir, error)) {
+        return false;
+    }
+    domain.garbage_collect();
+    return create();
+}
+
+// False when the process ends.
+bool wait_a_second(const std::atomic<bool>& stop)
+{
+    for (int i = 0; i < 10 && !stop.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return !stop.load();
+}
+
 void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
 {
     Config config = callbacks.copy_config();
@@ -106,47 +137,30 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         callbacks.set_status(status);
         return;
     }
-    std::string error;
-    bool created_domain = false;
-    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, &error, &created_domain)) {
-        MediaStatus status;
-        status.state = "waiting";
-        status.detail = error;
-        status.live = error.find("already has id") == std::string::npos;
-        callbacks.set_status(status);
-        while (!stop.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        }
-        return;
-    }
-    Domain domain;
-    if (!domain.open(config.mxl_output_domain_dir, &error)) {
-        MediaStatus status;
-        status.state = "waiting";
-        status.detail = error;
-        callbacks.set_status(status);
-        while (!stop.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        }
-        return;
-    }
-    domain.garbage_collect();
     const std::string video_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/video/" + format->token);
     const std::string audio_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/audio/" + std::to_string(config.audio_channels));
     const std::string description = "TEST SIGNAL — AV sync, " + std::to_string(config.event_rate) + "/s";
     Rate pace = format->grain_rate();
     int grain_rows = format->grain_height();
     size_t max_write = 0;
-    if (!domain.create_video_writer(video_id, video_flow_json(video_id, "AVSync Test Video", description, *format), &pace, &grain_rows, &error)
-        || !domain.create_audio_writer(audio_id, audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels), &max_write, &error)) {
+    std::string error;
+    Domain domain;
+    while (!make_output_flows(domain, config, &error, [&] { // tried again after every failure
+        return domain.create_video_writer(video_id, video_flow_json(video_id, "AVSync Test Video", description, *format), &pace, &grain_rows, &error)
+            && domain.create_audio_writer(audio_id, audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels), &max_write, &error);
+    })) {
+        domain.close();
         MediaStatus status;
         status.state = "waiting";
         status.detail = error;
+        status.live = error.find("already has id") == std::string::npos;
         callbacks.set_status(status);
-        while (!stop.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if (!wait_a_second(stop)) {
+            return;
         }
-        return;
+        while (!status.live && !stop.load()) { // the domain of somebody else: /livez stays 503 until a restart
+            wait_a_second(stop);
+        }
     }
     if (format->interlaced && pace.num == format->frame.num && pace.den == format->frame.den) {
         pace = format->grain_rate();
@@ -196,6 +210,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         std::string writer_profile = audio_config.audio_timecode;
         while (!stop.load() && !audio_stop.load()) {
             audio_config = callbacks.copy_config();
+            audio_config.audio_channels = config.audio_channels; // fixed: the flow has this many
             if (writer_rate != audio_config.event_rate || writer_profile != audio_config.audio_timecode) {
                 timecode_writer = AudioTimecodeWriter{};
                 writer_rate = audio_config.event_rate; writer_profile = audio_config.audio_timecode;
@@ -412,9 +427,6 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         audio_thread.join();
     }
     domain.close();
-    if (config.mxl_cleanup_on_exit && created_domain) {
-        remove_own_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id);
-    }
 }
 
 struct ResultCaption {
@@ -463,20 +475,17 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
     if (!result_format_of(config, &format)) {
         return;
     }
-    std::string error;
-    bool created = false;
-    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, &error, &created)) {
-        return;
-    }
-    Domain domain;
-    if (!domain.open(config.mxl_output_domain_dir, &error)) {
-        return;
-    }
-    domain.garbage_collect();
     const std::string flow_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/result/" + config.result_format);
     Rate pace = format.frame;
-    if (!domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), &pace, &error)) {
-        return;
+    std::string error;
+    Domain domain;
+    while (!make_output_flows(domain, config, &error, [&] { // tried again as in run_generator
+        return domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), &pace, &error);
+    })) {
+        domain.close();
+        if (!wait_a_second(stop)) {
+            return;
+        }
     }
     if (callbacks.set_result) {
         callbacks.set_result(flow_id, config.mxl_output_domain_dir);
@@ -543,9 +552,6 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
         sleep_until_tai(time_of_index(pace, index + 1));
     }
     domain.close();
-    if (config.mxl_cleanup_on_exit && created) {
-        remove_own_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id);
-    }
 }
 
 bool acceptable_video(const FlowDesc& flow)

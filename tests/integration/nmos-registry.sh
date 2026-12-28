@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A registry stand-in. The node must show up in the Query API before /readyz, and an IS-05 activation must count.
+# A registry stand-in. The node must show up in the Query API once before /readyz, and an IS-05 activation must count.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${BIN:-$ROOT/build/mxl-avsync}"
@@ -138,15 +138,13 @@ for _ in $(seq 1 30); do
   sleep 0.2
 done
 test "$dropped" = 1
-code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GPORT/readyz" || true)
-test "$code" = "503"
+curl -sf "http://127.0.0.1:$GPORT/readyz" | grep -q '"nmos_registered":false'
 curl -sf "http://127.0.0.1:$GPORT/metrics" | grep -q 'mxl_avsync_nmos_registry_up 0'
 for _ in $(seq 1 40); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$APORT/readyz" || true)
-  [[ "$code" == "503" ]] && break
+  curl -sf "http://127.0.0.1:$APORT/readyz" | grep -q '"nmos_registered":false' && break
   sleep 0.2
 done
-test "$code" = "503"
+curl -sf "http://127.0.0.1:$APORT/readyz" >/dev/null
 curl -sf "http://127.0.0.1:$APORT/api/v1/status" | grep -q '"nmos_registered":false'
-echo "query miss is not ready for either role"
+echo "a node lost later stays ready for both roles"
 echo "nmos-registry.sh ok"

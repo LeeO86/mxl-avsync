@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <map>
@@ -41,6 +43,13 @@ private:
     int listen_fd_ = -1;
     std::atomic<bool> stop_{false};
     std::atomic<int> active_{0}; // connections being served right now
+    struct Reading {
+        int fd;
+        std::chrono::steady_clock::time_point since;
+        bool head; // the request head is complete, the body is not
+    };
+    std::mutex reading_mu_;
+    std::deque<Reading> reading_; // connections without a complete request yet, oldest first
     std::mutex handler_mu_;      // handlers run one at a time, as before
 };
 

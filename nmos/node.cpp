@@ -38,6 +38,10 @@
 #include "nmos/settings.h"
 #include "nmos/transfer_characteristic.h"
 #include "nmos/transport.h"
+#include <cerrno>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "sdp/json.h"
 #endif
 
@@ -66,6 +70,17 @@ void tag_group(nmos::resource& resource, const std::string& group, const std::st
         resource.data[U("tags")] = web::json::value::object();
     }
     web::json::push_back(resource.data[U("tags")][U("urn:x-nmos:tag:grouphint/v1.0")], nmos::make_group_hint({us(group), us(role)}));
+}
+
+// NMOS_TAGS of the platform. Called first, so the tags of the function itself stay as they are.
+void tag_platform(nmos::resource& resource, const nlohmann::json& tags)
+{
+    if (!resource.data.has_field(U("tags"))) {
+        resource.data[U("tags")] = web::json::value::object();
+    }
+    for (auto it = tags.begin(); it != tags.end(); ++it) {
+        resource.data[U("tags")][us(it.key())] = web::json::value::parse(us(it->dump()));
+    }
 }
 
 void tag_test(nmos::resource& resource)
@@ -102,6 +117,23 @@ std::string video_flow_description(int numerator, int denominator, double offset
         offset << offset_ms;
     }
     return "TEST SIGNAL — AV sync, " + rate + "/s, offset " + offset.str() + " ms";
+}
+
+// nmos-cpp ends the process with a trap when both of its ports are taken, so look before it opens them.
+void require_free_port(int port)
+{
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int yes = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons(static_cast<uint16_t>(port));
+    const bool taken = ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 && errno == EADDRINUSE;
+    ::close(fd);
+    if (taken) {
+        throw std::runtime_error("port " + std::to_string(port) + " is in use (NMOS_PORT and NMOS_PORT + 1)");
+    }
 }
 
 void apply_route(const nmos::resource& connection, const std::string& receiver_id, const NmosIds& ids)
@@ -195,6 +227,8 @@ void NmosNode::start()
     if (!impl_->config.nmos_enable) {
         return;
     }
+    require_free_port(impl_->config.nmos_port);
+    require_free_port(impl_->config.nmos_port + 1);
     impl_->thread = std::thread([this] {
         nmos::experimental::log_model log_model;
         std::ostream error_log(std::cerr.rdbuf());
@@ -239,13 +273,17 @@ void NmosNode::start()
             auto implementation = nmos::experimental::node_implementation()
                 .on_parse_transport_file([](const nmos::resource&, const nmos::resource&, const utility::string_t&, const utility::string_t&,
                                               slog::base_gate&) -> web::json::value { throw std::runtime_error("MXL does not use a transport file"); })
-                .on_resolve_auto([](const nmos::resource&, const nmos::resource&, web::json::value& params) {
+                .on_resolve_auto([this](const nmos::resource&, const nmos::resource& connection, web::json::value& params) {
                     if (!params.is_array() || params.size() == 0) {
                         return;
                     }
                     auto& leg = params.at(0);
-                    nmos::details::resolve_auto(leg, U("mxl_domain_id"), [] { return web::json::value::string(U("00000000-0000-0000-0000-000000000000")); });
-                    nmos::details::resolve_auto(leg, U("mxl_flow_id"), [] { return web::json::value::null(); });
+                    const auto& ids = impl_->ids;
+                    const auto id = su(connection.id);
+                    const std::string flow = id == ids.video_sender ? ids.video_flow : id == ids.audio_sender ? ids.audio_flow : id == ids.result_sender ? ids.result_flow : "";
+                    const std::string own_domain = impl_->config.mxl_output_domain_id.empty() ? ids.domain : impl_->config.mxl_output_domain_id;
+                    nmos::details::resolve_auto(leg, U("mxl_domain_id"), [&] { return web::json::value::string(us(flow.empty() ? "00000000-0000-0000-0000-000000000000" : own_domain)); });
+                    nmos::details::resolve_auto(leg, U("mxl_flow_id"), [&] { return flow.empty() ? web::json::value::null() : web::json::value::string(us(flow)); });
                 })
                 .on_set_transportfile([](const nmos::resource&, const nmos::resource&, web::json::value& transport_file) { transport_file = web::json::value::null(); })
                 .on_connection_activated([this](const nmos::resource&, const nmos::resource& connection) {
@@ -268,6 +306,7 @@ void NmosNode::start()
                     node.data[U("label")] = value::string(us(node_label));
                     node.data[U("hostname")] = value::string(us(config.host_id));
                     node.data[U("description")] = value::string(U("mxl-avsync"));
+                    tag_platform(node, config.nmos_tags);
                     nmos::insert_resource(node_model.node_resources, std::move(node));
 
                     std::vector<nmos::id> senders;
@@ -283,6 +322,7 @@ void NmosNode::start()
                     auto device = nmos::make_device(us(ids.device), us(ids.node), senders, receivers, node_model.settings);
                     device.data[U("label")] = value::string(us(config.label() + " " + config.role));
                     device.data[U("description")] = value::string(U("mxl-avsync"));
+                    tag_platform(device, config.nmos_tags);
                     tag_test(device);
                     nmos::insert_resource(node_model.node_resources, std::move(device));
 
@@ -499,7 +539,8 @@ void NmosNode::start()
                     nmos::erase_resource(node_model.node_resources, us(ids.node));
                     node_model.notify();
                 }
-                for (int attempt = 0; attempt < 50; ++attempt) {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, config.shutdown_timeout_s) * 300);
+                while (std::chrono::steady_clock::now() < until) {
                     try {
                         web::http::client::http_client_config client_config;
                         client_config.set_timeout(std::chrono::milliseconds(500));

@@ -185,17 +185,21 @@ int main(int argc, char** argv)
         return 0;
     }
     if (command == "serve") {
+        avsync::Config config;
         try {
-            avsync::Config config = avsync::load_config();
+            config = avsync::load_config();
+            if (config.role != "generator" && config.role != "analyzer") {
+                throw std::runtime_error("AVSYNC_ROLE must be generator or analyzer");
+            }
+        } catch (const std::exception& ex) {
+            std::cerr << ex.what() << "\n";
+            return 78;
+        }
+        try {
             return avsync::run_service(std::move(config));
         } catch (const std::exception& ex) {
-            const std::string message = ex.what();
-            if (message.find("port") != std::string::npos) {
-                std::cerr << message << "\n";
-                return 75;
-            }
-            std::cerr << message << "\n";
-            return 78;
+            std::cerr << ex.what() << "\n";
+            return 75;
         }
     }
     std::cerr << "unknown command " << command << "\n";

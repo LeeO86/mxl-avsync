@@ -507,7 +507,7 @@ mxl-avsync analyze rec.mov
 
 ## 10. Configuration
 
-Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable names, string values) > defaults. Invalid configuration exits 78. The service only reads the file; nothing writes it, and API/UI changes are runtime state that a restart does not keep (the uploaded source picture is the exception: it is stored in `AVSYNC_STATE_DIR`). "Live" keys apply without a restart, including a key that was set in the environment at start: `PATCH /api/v1/generator` and `PUT /api/v1/config` change it and the next events use the new value. Import still skips env-set keys and lists them. "Flow" keys apply live and mint new output flow ids; "restart" keys are saved and reported as `restart_required`. The CLI takes the same keys as `--` options.
+Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable names, string values) > defaults. Invalid configuration exits 78. The service only reads the file; nothing writes it, and API/UI changes are runtime state that a restart does not keep (the uploaded source picture is the exception: it is stored in `AVSYNC_STATE_DIR`). "Live" keys apply without a restart, including a key that was set in the environment at start: `PATCH /api/v1/generator` and `PUT /api/v1/config` change it and the next events use the new value. Import still skips env-set keys and lists them. "Flow" keys change the output flow ids; like the "restart" keys they apply at the next start and are reported as `restart_required`. The CLI takes the same keys as `--` options.
 
 ### 10.1 Both roles
 
@@ -569,7 +569,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/avsync-<seed-short>` | restart |
 | `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 of the seed | restart |
 | `MXL_HISTORY_DURATION_NS` | 200000000 | restart (new domain only) |
-| `MXL_CLEANUP_ON_EXIT` | `false` | restart |
+| `MXL_CLEANUP_ON_EXIT` (remove the own output domain at a clean end; never a directory with another id, with another domain below or with a flow that another process writes, and not after a failed start) | `false` | restart |
 | `NMOS_ENABLE` | `true` | restart |
 | `NMOS_REGISTRY_ADDRESS` / `NMOS_REGISTRY_PORT` | empty / 3210 | restart |
 | `NMOS_QUERY_ADDRESS` / `NMOS_QUERY_PORT` | registry address / registry port + 1 | restart |
@@ -578,7 +578,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `NMOS_SEED` | `<HOST_ID>-avsync` | restart |
 | `NMOS_LABEL` | empty (`HOST_ID`) | restart |
 | `NMOS_HOST_ADDRESS` | first non-loopback IPv4 | restart |
-| `NMOS_TAGS` | `{}` | restart |
+| `NMOS_TAGS` (JSON object: tag name to list of strings, added to node and device) | `{}` | restart |
 | `WEB_ENABLE` | `true` | restart |
 | `WEB_PORT` | 8180 | restart |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` | restart |
@@ -821,6 +821,7 @@ Broken JSON, a value of the wrong type or outside its limits: 400 with `error`, 
 
 The widget contract of Appendix B.2.
 
+- `GET /widgets` lists `id`, `title`, `version`, `min_size` `{w, h}` and `params` as a JSON Schema (`min_width` and `min_height` stay for older readers).
 - Analyzer **`avsync`**: params `latency` (boolean, default true), `trend` (boolean, default true); `min_size` 240×120. The offset with sign, the sentence, the grade colour as the background band, the latency when present, a 60 s trend. Grey with the reason when invalid.
 - Generator **`generator`**: params none; `min_size` 240×80. TEST SIGNAL ACTIVE, mute and stop buttons, the set offset.
 - `/widget` routes: `Content-Security-Policy: frame-ancestors <WIDGET_FRAME_ANCESTORS>`, no `X-Frame-Options`; `widget-ready` and `widget-size` messages; 400 on a bad parameter, 404 on an unknown widget.
@@ -828,7 +829,7 @@ The widget contract of Appendix B.2.
 ### 16.4 Probes
 
 - `/livez`: 200 while the media threads' heartbeats are younger than 5 s. A generator that finds a leftover output domain whose id is not its own returns 503. Set `MXL_OUTPUT_DOMAIN_ID` or `NMOS_SEED` to keep that id, or remove the leftover directory. The process does not delete a domain with a different id.
-- `/readyz`: 200 when the process and HTTP service are up and, with a registry and `NMOS_ENABLE=true`, the node is listed in the Query API. The generator additionally requires its video and audio output flows to be created. Analyzer readiness never depends on routing, input flows or signal: `not_routed`, `waiting` and `no_signal` are normal ready states. Their media health remains visible in `/statusz`, `/api/v1/status`, input-state metrics and the UI. Failed process health still returns 503.
+- `/readyz`: 200 when the process and HTTP service are up, the output flows exist (generator: video and audio; analyzer: the result flow, when `AVSYNC_RESULT_ENABLE` is on) and, with a registry and `NMOS_ENABLE=true`, the node was listed in the Query API at least once since the start. Otherwise 503 with `reason`. A registry that is lost later does not change the code; `nmos_registered` in the body and `mxl_avsync_nmos_registry_up` show it. Analyzer readiness never depends on routing, input flows or signal: `not_routed`, `waiting` and `no_signal` are normal ready states. Their media health remains visible in `/statusz`, `/api/v1/status`, input-state metrics and the UI. Failed process health still returns 503.
 
 ### 16.5 Metrics
 
