@@ -11,6 +11,15 @@
   black mask), QR code to the project site. Board files CERN-OHL-P-2.0, firmware MIT.
   A first batch of 10 is ordered; not tested yet.
 
+## [Unreleased]
+
+### Fixed
+
+- **One wrong request ended the process.** A `PUT /api/v1/config` with broken JSON, a value of the wrong type, an unknown key in an import, and even a plain `GET /api/v1/config/env` stopped the generator or analyzer, without a login. Now broken JSON or a wrong type gets 400, any other error in a handler 500, and both are logged as `request_failed`.
+- Settings changed over the API are checked with the same limits as at the start. Before, `AVSYNC_AUDIO_CHANNELS: -1` was accepted and ended the generator. New limit: `AVSYNC_AUDIO_CHANNEL` must not be negative.
+- A `domain_def.json` or `flow_def.json` of another writer with a field of the wrong type ended the analyzer. Such a flow is now left out. So are a link that points to itself, a directory without access and a `flow_def.json` that is not a file.
+- JSON with more than 64 open brackets is refused with 400. A very deep value ended the process.
+
 ## 2.2.1 (2026-12-01)
 
 Release notes: [docs/release-notes-2.2.1.md](docs/release-notes-2.2.1.md). Container only; the phone apps stay Mobile 2.2.0.

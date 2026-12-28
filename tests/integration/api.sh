@@ -59,6 +59,23 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/ap
   -H 'Content-Type: text/plain' --data 'not an image')
 test "$code" = 415
 curl -sf "http://127.0.0.1:$NPORT/x-nmos/node/v1.3/self" | grep -q '"description":"mxl-avsync"'
+curl -sf "http://127.0.0.1:$PORT/api/v1/config/env" | grep -q '^AVSYNC_ROLE=generator$'
+# Broken requests get an answer; they never end the process.
+expect() {
+  local want="$1" method="$2" path="$3" body="$4" got
+  got=$(curl -s -o /dev/null -w '%{http_code}' -X "$method" "http://127.0.0.1:$PORT$path" -H 'Content-Type: application/json' -d "$body")
+  [[ "$got" == "$want" ]] || { echo "$method $path $body: $got, expected $want" >&2; exit 1; }
+}
+expect 400 PUT /api/v1/config '{'
+expect 400 PUT /api/v1/config '[1]'
+expect 400 PUT /api/v1/config '{"AVSYNC_AUDIO_CHANNELS":-1}'
+expect 400 PUT /api/v1/config '{"AVSYNC_AUDIO_CHANNELS":1000000000}'
+expect 400 PUT /api/v1/config '{"AVSYNC_AUDIO_CHANNEL":-1}'
+expect 400 POST /api/v1/config/import '{"settings":{"NOPE":1}}'
+expect 400 PATCH /api/v1/grading '{"pass_min_ms":"x"}'
+expect 400 PATCH /api/v1/generator '{"offset_ms":"x"}'
+python3 "$ROOT/tests/integration/malformed.py" "$PORT" /api/v1/config/import /api/v1/generator /api/v1/grading /api/v1/events \
+  /api/v1/merge /api/v1/generator/source-image '/widget/generator?{}'
 kill -TERM "$pid"
 wait "$pid" || code=$?
 test "${code:-0}" = 143

@@ -803,6 +803,8 @@ Family look: header with label, role, state and registration pills, version; tab
 | POST | `/api/v1/config/import` | both | env-set keys are skipped and listed |
 | GET | `/api/v1/config/env` | both | `KEY=value` text |
 
+Broken JSON, a value of the wrong type or outside its limits: 400 with `error`, and nothing changes. An unexpected error in a handler: 500. Both are logged as `request_failed`; a request never ends the process.
+
 ### 16.3 Widgets
 
 The widget contract of Appendix B.2.

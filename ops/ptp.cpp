@@ -1,6 +1,6 @@
 #include "ptp.hpp"
 
-#include <nlohmann/json.hpp>
+#include "json.hpp"
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -96,7 +96,7 @@ PtpReading parse_ptp_status(const std::string& body)
     PtpReading reading;
     reading.sync_source = "url";
     reading.reason = "status URL unavailable or invalid";
-    const auto json = nlohmann::json::parse(body, nullptr, false);
+    const auto json = parse_json(body, false);
     if (!json.is_object()) {
         return reading;
     }

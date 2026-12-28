@@ -3,6 +3,7 @@
 #include "config.hpp"
 
 #include "avsync/avsync.hpp"
+#include "json.hpp"
 #include "uuid.hpp"
 
 #include <cstdlib>
@@ -133,6 +134,36 @@ bool is_live_key(const std::string& key)
         || key == "AVSYNC_SOURCE_EMIT_VIDEO_MS" || key == "AVSYNC_SOURCE_EMIT_AUDIO_MS";
 }
 
+namespace {
+// Checked at start and for every change over the API: a value outside these limits can end the process.
+void validate(const Config& config)
+{
+    require(config.audio_timecode == "legacy" || config.audio_timecode == "600" || config.audio_timecode == "1200", "AVSYNC_AUDIO_TIMECODE must be legacy, 600 or 1200");
+    require(config.pattern == "test" || config.pattern == "calibration", "AVSYNC_PATTERN must be test or calibration");
+    if (config.audio_timecode != "legacy") {
+        require(config.event_rate == 1 || config.event_rate == 2, "timecode supports 1 or 2 events/s");
+        require(config.audio_timecode != "600" || config.event_rate == 1, "600 baud requires 1 event/s");
+        require(config.chirp_ms == 30 && config.chirp_low_hz == 700 && config.chirp_high_hz == 2500, "timecode prefix is fixed at 30 ms / 700-2500 Hz");
+    }
+    require(config.event_rate == 1 || config.event_rate == 2 || config.event_rate == 4, "AVSYNC_EVENT_RATE must be 1, 2 or 4");
+    require(config.chirp_ms >= 10 && config.chirp_ms <= 100, "AVSYNC_CHIRP_MS out of range");
+    require(config.chirp_low_hz >= 100 && config.chirp_high_hz <= 20000 && config.chirp_low_hz < config.chirp_high_hz, "chirp band");
+    require(config.audio_channels >= 1 && config.audio_channels <= 16, "AVSYNC_AUDIO_CHANNELS");
+    require(config.audio_channel >= 0, "AVSYNC_AUDIO_CHANNEL must not be negative");
+    require(config.offset_ms >= -500 && config.offset_ms <= 500, "AVSYNC_AV_OFFSET_MS");
+    require(config.chirp_level_dbfs >= -40 && config.chirp_level_dbfs <= -1, "AVSYNC_CHIRP_LEVEL_DBFS");
+    require(emit_offset_valid(config.source_emit_video_ms) && emit_offset_valid(config.source_emit_audio_ms), "AVSYNC_SOURCE_EMIT_*_MS must be empty or a number from -1000 to 1000");
+    require(config.video_lead_ms >= 0 && config.video_lead_ms <= 100, "AVSYNC_VIDEO_LEAD_MS must be 0-100");
+    require(config.qr_period_ms >= 500 && config.qr_period_ms <= 5000, "AVSYNC_QR_PERIOD_MS");
+    require(config.title.size() <= 80 && config.source.size() <= 80 && config.subtitle.size() <= 80 && config.notes.size() <= 80, "free text longer than 80");
+    GradeWindows windows{config.pass_min_ms, config.pass_max_ms, config.warn_min_ms, config.warn_max_ms};
+    require(windows_valid(windows), "grade windows must satisfy warn_min <= pass_min <= 0 <= pass_max <= warn_max");
+    require(parse_video_format(config.video_format).has_value(), "AVSYNC_VIDEO_FORMAT");
+    require(config.web_port > 0 && config.nmos_port > 0 && config.web_port != config.nmos_port, "ports collide or are unset");
+}
+
+} // namespace
+
 Config load_config(const std::map<std::string, std::string>& extra)
 {
     Config config;
@@ -144,8 +175,7 @@ Config load_config(const std::map<std::string, std::string>& extra)
     {
         std::ifstream in(path);
         if (in) {
-            nlohmann::json doc;
-            in >> doc;
+            const auto doc = parse_json(std::string(std::istreambuf_iterator<char>(in), {}));
             if (doc.is_object()) {
                 for (auto it = doc.begin(); it != doc.end(); ++it) {
                     if (it.value().is_string()) {
@@ -235,27 +265,7 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.log_level = pick("LOG_LEVEL", "info");
     config.log_format = pick("LOG_FORMAT", "json");
     config.shutdown_timeout_s = static_cast<int>(num(pick("SHUTDOWN_TIMEOUT_S", "10"), "SHUTDOWN_TIMEOUT_S"));
-    require(config.audio_timecode == "legacy" || config.audio_timecode == "600" || config.audio_timecode == "1200", "AVSYNC_AUDIO_TIMECODE must be legacy, 600 or 1200");
-    require(config.pattern == "test" || config.pattern == "calibration", "AVSYNC_PATTERN must be test or calibration");
-    if (config.audio_timecode != "legacy") {
-        require(config.event_rate == 1 || config.event_rate == 2, "timecode supports 1 or 2 events/s");
-        require(config.audio_timecode != "600" || config.event_rate == 1, "600 baud requires 1 event/s");
-        require(config.chirp_ms == 30 && config.chirp_low_hz == 700 && config.chirp_high_hz == 2500, "timecode prefix is fixed at 30 ms / 700-2500 Hz");
-    }
-    require(config.event_rate == 1 || config.event_rate == 2 || config.event_rate == 4, "AVSYNC_EVENT_RATE must be 1, 2 or 4");
-    require(config.chirp_ms >= 10 && config.chirp_ms <= 100, "AVSYNC_CHIRP_MS out of range");
-    require(config.chirp_low_hz >= 100 && config.chirp_high_hz <= 20000 && config.chirp_low_hz < config.chirp_high_hz, "chirp band");
-    require(config.audio_channels >= 1 && config.audio_channels <= 16, "AVSYNC_AUDIO_CHANNELS");
-    require(config.offset_ms >= -500 && config.offset_ms <= 500, "AVSYNC_AV_OFFSET_MS");
-    require(config.chirp_level_dbfs >= -40 && config.chirp_level_dbfs <= -1, "AVSYNC_CHIRP_LEVEL_DBFS");
-    require(emit_offset_valid(config.source_emit_video_ms) && emit_offset_valid(config.source_emit_audio_ms), "AVSYNC_SOURCE_EMIT_*_MS must be empty or a number from -1000 to 1000");
-    require(config.video_lead_ms >= 0 && config.video_lead_ms <= 100, "AVSYNC_VIDEO_LEAD_MS must be 0-100");
-    require(config.qr_period_ms >= 500 && config.qr_period_ms <= 5000, "AVSYNC_QR_PERIOD_MS");
-    require(config.title.size() <= 80 && config.source.size() <= 80 && config.subtitle.size() <= 80 && config.notes.size() <= 80, "free text longer than 80");
-    GradeWindows windows{config.pass_min_ms, config.pass_max_ms, config.warn_min_ms, config.warn_max_ms};
-    require(windows_valid(windows), "grade windows must satisfy warn_min <= pass_min <= 0 <= pass_max <= warn_max");
-    require(parse_video_format(config.video_format).has_value(), "AVSYNC_VIDEO_FORMAT");
-    require(config.web_port > 0 && config.nmos_port > 0 && config.web_port != config.nmos_port, "ports collide or are unset");
+    validate(config);
     (void)env_or;
     return config;
 }
@@ -352,18 +362,7 @@ void apply_settings(Config& config, const nlohmann::json& flat, std::vector<std:
             throw std::runtime_error("unknown setting " + key);
         }
     }
-    require(windows_valid(GradeWindows{next.pass_min_ms, next.pass_max_ms, next.warn_min_ms, next.warn_max_ms}), "grade windows");
-    require(next.offset_ms >= -500 && next.offset_ms <= 500, "AVSYNC_AV_OFFSET_MS");
-    require(next.audio_timecode == "legacy" || next.audio_timecode == "600" || next.audio_timecode == "1200", "AVSYNC_AUDIO_TIMECODE must be legacy, 600 or 1200");
-    require(next.pattern == "test" || next.pattern == "calibration", "AVSYNC_PATTERN must be test or calibration");
-    if (next.audio_timecode != "legacy") {
-        require(next.event_rate == 1 || next.event_rate == 2, "timecode supports 1 or 2 events/s");
-        require(next.audio_timecode != "600" || next.event_rate == 1, "600 baud requires 1 event/s");
-        require(next.chirp_ms == 30 && next.chirp_low_hz == 700 && next.chirp_high_hz == 2500, "timecode prefix is fixed at 30 ms / 700-2500 Hz");
-    }
-    require(next.event_rate == 1 || next.event_rate == 2 || next.event_rate == 4, "AVSYNC_EVENT_RATE");
-    require(emit_offset_valid(next.source_emit_video_ms) && emit_offset_valid(next.source_emit_audio_ms), "AVSYNC_SOURCE_EMIT_*_MS must be empty or a number from -1000 to 1000");
-    require(parse_video_format(next.video_format).has_value(), "AVSYNC_VIDEO_FORMAT");
+    validate(next);
     config = std::move(next);
 }
 
