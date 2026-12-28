@@ -250,6 +250,22 @@ static bool has_active_writer(const std::string& path)
     return false;
 }
 
+DomainLock::~DomainLock()
+{
+    if (fd_ >= 0) {
+        ::close(fd_);
+    }
+}
+
+bool DomainLock::take(const std::string& path, bool wait)
+{
+    fd_ = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    struct stat locked{};
+    struct stat now{};
+    return fd_ >= 0 && ::flock(fd_, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 && ::fstat(fd_, &locked) == 0
+        && ::stat(path.c_str(), &now) == 0 && locked.st_dev == now.st_dev && locked.st_ino == now.st_ino;
+}
+
 bool remove_own_domain(const std::string& path, const std::string& id)
 {
     if (path.empty() || path == "/" || id.empty() || is_mirror_domain(path)) {
@@ -264,7 +280,8 @@ bool remove_own_domain(const std::string& path, const std::string& id)
     if (ec || read_domain_id(std::filesystem::path(path) / "domain_def.json") != id) {
         return false;
     }
-    if (has_active_writer(path)) {
+    DomainLock lock;
+    if (!lock.take(path, false) || has_active_writer(path)) {
         std::cerr << nlohmann::json{{"level", "warn"}, {"event", "domain_cleanup_skipped"}, {"path", path},
             {"reason", "another process writes a flow in it"}}.dump() << std::endl;
         return false;

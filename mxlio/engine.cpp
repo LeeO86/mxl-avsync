@@ -95,14 +95,26 @@ void calibration_audio(Rate pace, uint64_t first, float* mono, size_t count, dou
     }
 }
 
-bool open_output_domain(Domain& domain, const Config& config, std::string* error)
+// create makes the flow writers. An ending process with the same settings may delete the domain just now, hence the lock.
+template <typename Create>
+bool make_output_flows(Domain& domain, const Config& config, std::string* error, Create create)
 {
-    if (!ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, error)
-        || !domain.open(config.mxl_output_domain_dir, error)) {
+    const auto ensure = [&] {
+        return ensure_output_domain(config.mxl_output_domain_dir, config.mxl_output_domain_id, config.mxl_history_ns, error);
+    };
+    if (!ensure()) {
+        return false;
+    }
+    DomainLock lock;
+    if (!lock.take(config.mxl_output_domain_dir, true)) {
+        *error = "MXL domain " + config.mxl_output_domain_dir + " was deleted meanwhile";
+        return false;
+    }
+    if (!ensure() || !domain.open(config.mxl_output_domain_dir, error)) {
         return false;
     }
     domain.garbage_collect();
-    return true;
+    return create();
 }
 
 // False when the process ends.
@@ -133,10 +145,10 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     size_t max_write = 0;
     std::string error;
     Domain domain;
-    // Tried again after every failure: no access yet, or an ending process with the same settings removes the domain just now.
-    while (!open_output_domain(domain, config, &error)
-        || !domain.create_video_writer(video_id, video_flow_json(video_id, "AVSync Test Video", description, *format), &pace, &grain_rows, &error)
-        || !domain.create_audio_writer(audio_id, audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels), &max_write, &error)) {
+    while (!make_output_flows(domain, config, &error, [&] { // tried again after every failure
+        return domain.create_video_writer(video_id, video_flow_json(video_id, "AVSync Test Video", description, *format), &pace, &grain_rows, &error)
+            && domain.create_audio_writer(audio_id, audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels), &max_write, &error);
+    })) {
         domain.close();
         MediaStatus status;
         status.state = "waiting";
@@ -467,8 +479,9 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
     Rate pace = format.frame;
     std::string error;
     Domain domain;
-    while (!open_output_domain(domain, config, &error) // tried again as in run_generator
-        || !domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), &pace, &error)) {
+    while (!make_output_flows(domain, config, &error, [&] { // tried again as in run_generator
+        return domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), &pace, &error);
+    })) {
         domain.close();
         if (!wait_a_second(stop)) {
             return;
