@@ -558,6 +558,30 @@ bool acceptable_audio(const FlowDesc& flow)
     return flow.media_type == "audio/float32" && flow.channels > 0;
 }
 
+// The newest grain or sample is less than half a second old. The files of a dead flow stay on disk.
+bool flow_live(const FlowDesc& flow)
+{
+    Domain domain;
+    Rate rate = flow.rate;
+    if (!domain.open(flow.domain_path, nullptr)) return false;
+    const bool video = acceptable_video(flow);
+    if (video ? !domain.create_video_reader(flow.flow_id, nullptr, &rate, nullptr, nullptr, nullptr)
+              : !domain.create_audio_reader(flow.flow_id, nullptr, nullptr, nullptr)) return false;
+    return rate.num > 0 && time_of_index(rate, video ? domain.video_head() : domain.audio_head()) + 500000000ULL > tai_now();
+}
+
+// A mirror carries the domain id of its origin, so the routed flow can be there twice. Returns the domain
+// directory of a live copy when `current` is dead, else "".
+std::string find_live_copy(const std::string& root, const InputRoute& route, const FlowDesc& current)
+{
+    for (const auto& flow : scan_flows(root)) {
+        if (flow.domain_id == route.domain_id && flow.flow_id == route.flow_id && flow.domain_path != current.domain_path && flow_live(flow)) {
+            return flow_live(current) ? "" : flow.domain_path;
+        }
+    }
+    return {};
+}
+
 // Analyzer: when grains (video) or samples (audio) became readable. A thread with its own MXL reader
 // polls the flow head every half millisecond and keeps (head, time) marks, so an arrival is the commit as
 // seen by a reader, not the main loop's read time, which depends on where the loop was when the writer
@@ -570,6 +594,7 @@ public:
         std::lock_guard lock(mu_);
         want_domain_ = domain_path;
         want_flow_ = flow_id;
+        ++want_epoch_; // the same flow again means: it was replaced, open the new files
     }
     // TAI ms when the head first covered `index` (video: head >= grain; audio: head > sample, the head is
     // the end of the written range); nothing when not observed (e.g. before the watch opened).
@@ -585,18 +610,20 @@ public:
     void run(const std::atomic<bool>& stop)
     {
         Domain domain;
-        std::string open_domain, open_flow;
-        uint64_t last = 0;
+        std::string open_flow;
+        uint64_t last = 0, open_epoch = 0;
         while (!stop.load()) {
             std::string domain_path, flow_id;
+            uint64_t epoch = 0;
             {
                 std::lock_guard lock(mu_);
                 domain_path = want_domain_;
                 flow_id = want_flow_;
+                epoch = want_epoch_;
             }
-            if (domain_path != open_domain || flow_id != open_flow) {
+            if (epoch != open_epoch || flow_id != open_flow) {
                 domain.close();
-                open_domain.clear();
+                open_epoch = epoch;
                 open_flow.clear();
                 {
                     std::lock_guard lock(mu_);
@@ -608,7 +635,6 @@ public:
                     && (video_ ? domain.create_video_reader(flow_id, nullptr, nullptr, nullptr, nullptr, &error)
                                : domain.create_audio_reader(flow_id, nullptr, nullptr, &error));
                 if (reader) {
-                    open_domain = domain_path;
                     open_flow = flow_id;
                     last = video_ ? domain.video_head() : domain.audio_head();
                     std::lock_guard lock(mu_);
@@ -637,6 +663,7 @@ private:
     const bool video_;
     mutable std::mutex mu_;
     std::string want_domain_, want_flow_;
+    uint64_t want_epoch_ = 0;
     std::deque<std::pair<uint64_t, uint64_t>> marks_;
     uint64_t first_head_ = 0;
     bool have_first_ = false;
@@ -664,6 +691,16 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     FlowFileId quiet_video{};
     FlowFileId quiet_audio{};
     uint64_t quiet_head = 0;
+    uint64_t audio_stall_head = 0;
+    uint64_t audio_stall_since = 0;
+    // Files that MXL called invalid although they are still the same (copied by another tool): wait before the next try.
+    FlowFileId invalid_video{};
+    FlowFileId invalid_audio{};
+    uint64_t invalid_until = 0;
+    // The domain directories where the routed flows were found alive (see find_live_copy).
+    std::string live_video;
+    std::string live_audio;
+    uint64_t next_look = 0;
     InputRoute bound_video{};
     InputRoute bound_audio{};
     std::vector<uint8_t> packed;
@@ -715,6 +752,25 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         audio_domain.close();
         have_cursor = false;
         stall_since = 0;
+        audio_stall_since = 0;
+    };
+    // Without new data: once per second, look for a live copy of the routed flows. True when there is one.
+    auto look_for_copy = [&](const Config& config) {
+        const uint64_t now = tai_now();
+        if (now < next_look || !config.nmos_enable || !callbacks.input_route) return false;
+        next_look = now + 1000000000ULL;
+        const std::string video_copy = find_live_copy(config.mxl_domain_scan, bound_video, video);
+        const std::string audio_copy = find_live_copy(config.mxl_domain_scan, bound_audio, audio);
+        if (!video_copy.empty()) live_video = video_copy;
+        if (!audio_copy.empty()) live_audio = audio_copy;
+        return !video_copy.empty() || !audio_copy.empty();
+    };
+    auto flow_was_invalid = [&] {
+        callbacks.count_resync();
+        close_readers();
+        invalid_video = video_file;
+        invalid_audio = audio_file;
+        invalid_until = tai_now() + 2000000000ULL;
     };
     auto current_reference = [&](const std::string& domain) {
         ReferenceInfo reference;
@@ -791,13 +847,17 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     continue;
                 }
+                // Several directories can have the routed domain id: the one found alive wins, then an origin before a mirror.
+                auto take = [](FlowDesc& chosen, const FlowDesc& flow, const InputRoute& route, const std::string& live) {
+                    auto rank = [&](const FlowDesc& f) { return (f.domain_path == live ? 2 : 0) + (is_mirror_domain(f.domain_path) ? 0 : 1); };
+                    if (flow.domain_id != route.domain_id || flow.flow_id != route.flow_id) return;
+                    if (chosen.flow_id.empty() || rank(flow) > rank(chosen) || (rank(flow) == rank(chosen) && flow.domain_path < chosen.domain_path)) {
+                        chosen = flow;
+                    }
+                };
                 for (const auto& flow : scan_flows(config.mxl_domain_scan)) {
-                    if (flow.domain_id == video_route.domain_id && flow.flow_id == video_route.flow_id) {
-                        video = flow;
-                    }
-                    if (flow.domain_id == audio_route.domain_id && flow.flow_id == audio_route.flow_id) {
-                        audio = flow;
-                    }
+                    take(video, flow, video_route, live_video);
+                    take(audio, flow, audio_route, live_audio);
                 }
                 if (video.flow_id.empty() || audio.flow_id.empty()) {
                     status.ready = false;
@@ -847,11 +907,14 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
                 }
                 grain_rows = video.interlaced ? video.height / 2 : video.height;
                 const uint64_t opened_head = video_domain.video_head();
-                if (quiet_stall && video_file == quiet_video && audio_file == quiet_audio && opened_head == quiet_head) {
+                const bool still_quiet = quiet_stall && video_file == quiet_video && audio_file == quiet_audio && opened_head == quiet_head;
+                const bool still_invalid = tai_now() < invalid_until && video_file == invalid_video && audio_file == invalid_audio;
+                if (still_quiet || still_invalid) {
                     close_readers();
+                    look_for_copy(config);
                     status.ready = false;
                     status.state = "no_signal";
-                    status.detail = "head stood still";
+                    status.detail = still_quiet ? "head stood still" : "flow is not valid";
                     callbacks.set_status(status);
                     std::this_thread::sleep_for(std::chrono::milliseconds(250));
                     continue;
@@ -937,6 +1000,15 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
             close_readers();
             continue;
         }
+        if (const uint64_t now_audio_head = audio_domain.audio_head(); now_audio_head != audio_stall_head || audio_stall_since == 0) {
+            audio_stall_head = now_audio_head;
+            audio_stall_since = now_ns;
+        }
+        if ((now_ns > stall_since + 1000000000ULL || now_ns > audio_stall_since + 1000000000ULL) && look_for_copy(config)) {
+            callbacks.count_resync();
+            close_readers();
+            continue;
+        }
 
         // Read every grain in order. A short stall (CPU contention) is caught up, because skipping the
         // grain with an event's first flash frame would report that event one frame off. Jump to the
@@ -951,8 +1023,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         uint64_t grain_index = 0;
         if (!video_domain.copy_grain(want, 40000000, grain_rows, video.width, grain_count, &packed, &flow_invalid, &grain_index) || flow_invalid) {
             if (flow_invalid) {
-                callbacks.count_resync();
-                close_readers();
+                flow_was_invalid();
             } else if (have_cursor && video_domain.video_head() >= want) {
                 // Written as invalid (the writer skipped it) or already overwritten: pass over it.
                 cursor = want;
@@ -978,7 +1049,10 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         tracked.height = video.height;
         tracked.interlaced = video.interlaced;
         tracked.frame = video.interlaced ? Rate{std::max<int64_t>(1, pace.num), pace.den * 2} : pace;
-        if (tracker_flow != video.flow_id || !tracker || !pairer) {
+        // A flow can come back with another raster or rate under the same id.
+        const std::string flow_key = video.flow_id + " " + std::to_string(video.width) + "x" + std::to_string(video.height) + "@"
+            + std::to_string(tracked.frame.num) + "/" + std::to_string(tracked.frame.den);
+        if (tracker_flow != flow_key || !tracker || !pairer) {
             picture_reader.reset();qr_flash.reset();qr_flash_scan_ms=-1e30;
             tracker_width = tracker_height = 0;
             tracker.emplace(tracked, config.event_rate);
@@ -986,7 +1060,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
             const double period_ms = plan_period(tracked, config.event_rate).period_ms;
             pairer.emplace(period_ms, GradeWindows{config.pass_min_ms, config.pass_max_ms, config.warn_min_ms, config.warn_max_ms}, reference, "LIVE",
                 config.test_id.empty() ? config.seed() : config.test_id);
-            tracker_flow = video.flow_id;
+            tracker_flow = flow_key;
             heard.clear(); heard_timecodes.clear();
             audio_window.clear();
             window_origin = 0;
@@ -1096,7 +1170,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         const uint64_t audio_head = audio_domain.audio_head();
         // Stay inside the flow history (200 ms is 9600 samples). Older samples are already gone.
         const uint64_t keep_back = 8000;
-        if (audio_cursor == 0 || audio_head > audio_cursor + keep_back) {
+        if (audio_cursor == 0 || audio_head > audio_cursor + keep_back || audio_cursor > audio_head + keep_back) {
             audio_cursor = audio_head > keep_back ? audio_head - keep_back : 0;
             audio_window.clear();
             window_origin = audio_cursor;
@@ -1178,8 +1252,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
                     heard.erase(heard.begin());
                 }
             } else if (flow_invalid) {
-                callbacks.count_resync();
-                close_readers();
+                flow_was_invalid();
                 tracker.reset();
                 pairer.reset();
                 tracker_flow.clear();
