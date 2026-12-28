@@ -80,7 +80,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | HLT-1 | met | Heartbeat of the process and the own domain. |
 | HLT-2 | met | `tests/integration/contract.py`, `nmos-registry.sh`. "Registered" means that the Query API has returned the node; after an unclean end this can still be the record of the old process. |
 | HLT-3 | met | `tests/integration/nmos-registry.sh`: an analyzer without routes is ready. |
-| HLT-4 | met | `tests/integration/slow_client.py`. Not measured under full load. |
+| HLT-4 | met | `tests/integration/slow_client.py`; many idle connections: `tests/unit/test_http.cpp`. Not measured under full load. |
 | HLT-5 | not applicable | The start takes a few seconds. |
 | HLT-6 | met | `tests/integration/contract.py`. |
 | SHD-1 | met | Media, NMOS node, own domain, 143. `tests/integration/contract.py`. |

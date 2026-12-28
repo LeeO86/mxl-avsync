@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -77,6 +78,32 @@ TEST_CASE("an exception in a handler is answered and the server goes on")
     CHECK(failed.find("handler failed") != std::string::npos);
     CHECK(request(port, "PUT /json HTTP/1.1\r\nContent-Length: abc\r\n\r\n{}").find("HTTP/1.1 400") == 0);
     CHECK(put(port, "/json", R"({"a":7})").find("HTTP/1.1 200") == 0);
+    server.stop();
+    thread.join();
+}
+
+TEST_CASE("connections that send nothing do not take the server away")
+{
+    avsync::HttpServer server;
+    server.add("GET", "/livez", [](const avsync::HttpRequest&) { return avsync::HttpResponse{200, "text/plain", "ok", {}}; });
+    const int port = free_port();
+    std::thread thread([&] { server.serve(port); });
+    const std::string get = "GET /livez HTTP/1.1\r\nHost: x\r\n\r\n";
+    CHECK(request(port, get).find("HTTP/1.1 200") == 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    std::vector<int> idle;
+    for (int i = 0; i < 200; ++i) {
+        idle.push_back(socket(AF_INET, SOCK_STREAM, 0));
+        CHECK(connect(idle.back(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (i % 20 == 19) {
+            CHECK(request(port, get).find("HTTP/1.1 200") == 0);
+        }
+    }
+    for (const int fd : idle) close(fd);
     server.stop();
     thread.join();
 }

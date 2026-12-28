@@ -137,16 +137,33 @@ void HttpServer::serve(int port)
     while (!stop_) {
         const int fd = accept(listen_fd_, nullptr, nullptr);
         if (fd < 0) {
-            break;
+            if (!stop_) { // for example no free file descriptor: try again
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            continue;
         }
         set_timeout(fd, SO_RCVTIMEO, kReadTimeoutSeconds);
         set_timeout(fd, SO_SNDTIMEO, kSendTimeoutSeconds);
-        if (active_.load() >= kMaxConnections) {
+        bool full = active_.load() >= kMaxConnections;
+        if (full) {
+            // The connection that has sent no request for the longest time makes room. One in use never does.
+            std::lock_guard lock(waiting_mu_);
+            if (!waiting_.empty() && active_.load() < 2 * kMaxConnections) {
+                shutdown(waiting_.front(), SHUT_RDWR); // its thread closes it
+                waiting_.pop_front();
+                full = false;
+            }
+        }
+        if (full) {
             send_all(fd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             close(fd);
             continue;
         }
         ++active_;
+        {
+            std::lock_guard lock(waiting_mu_);
+            waiting_.push_back(fd);
+        }
         std::thread([this, fd] {
             handle(fd);
             --active_;
@@ -167,6 +184,10 @@ void HttpServer::handle(int fd)
         if (data.size() > 2 * 1024 * 1024) {
             break;
         }
+    }
+    {
+        std::lock_guard lock(waiting_mu_);
+        waiting_.erase(std::remove(waiting_.begin(), waiting_.end(), fd), waiting_.end());
     }
     const auto head_end = data.find("\r\n\r\n");
     if (head_end == std::string::npos) {
