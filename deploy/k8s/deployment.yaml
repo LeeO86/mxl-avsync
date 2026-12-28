@@ -28,7 +28,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: generator
-          image: ghcr.io/leeo86/mxl-avsync:2.2.1
+          image: ghcr.io/leeo86/mxl-avsync:2.3.0
           ports:
             - {name: http, containerPort: 8180}
             - {name: nmos, containerPort: 3332}
@@ -101,7 +101,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: analyzer
-          image: ghcr.io/leeo86/mxl-avsync:2.2.1
+          image: ghcr.io/leeo86/mxl-avsync:2.3.0
           ports:
             - {name: http, containerPort: 8181}
             - {name: nmos, containerPort: 3334}

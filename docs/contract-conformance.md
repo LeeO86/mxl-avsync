@@ -182,7 +182,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | REL-5 | met | `tests/integration/contract.py`. |
 | REL-6 | gap | README, changelog, licence, `NOTICE`, `deploy/`. The table of settings is in SPECIFICATION §10, not in README. |
 | REL-7 | met | No details of an installation. |
-| REL-8 | gap | From the next release on, the image digest is added. Commit, MXL commit, rollback and hardware tests are not listed for every release. |
+| REL-8 | gap | From 2.3.0 on, the image digest is added. Commit, MXL commit, rollback and hardware tests are not listed for every release. |
 | REL-9 | met | "What changes for the platform" in the release notes. |
 | PLT-1 | not applicable | For the platform. |
 | PLT-2 | not applicable | For the platform. |
