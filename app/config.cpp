@@ -3,6 +3,7 @@
 #include "config.hpp"
 
 #include "avsync/avsync.hpp"
+#include "json.hpp"
 #include "uuid.hpp"
 
 #include <cstdlib>
@@ -174,8 +175,7 @@ Config load_config(const std::map<std::string, std::string>& extra)
     {
         std::ifstream in(path);
         if (in) {
-            nlohmann::json doc;
-            in >> doc;
+            const auto doc = parse_json(std::string(std::istreambuf_iterator<char>(in), {}));
             if (doc.is_object()) {
                 for (auto it = doc.begin(); it != doc.end(); ++it) {
                     if (it.value().is_string()) {

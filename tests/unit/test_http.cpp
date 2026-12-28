@@ -1,8 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 #include "http.hpp"
-
-#include <nlohmann/json.hpp>
+#include "json.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -62,7 +61,7 @@ TEST_CASE("an exception in a handler is answered and the server goes on")
 {
     avsync::HttpServer server;
     server.add("PUT", "/json", [](const avsync::HttpRequest& r) {
-        return avsync::HttpResponse{200, "text/plain", std::to_string(nlohmann::json::parse(r.body).at("a").get<int>()), {}};
+        return avsync::HttpResponse{200, "text/plain", std::to_string(avsync::parse_json(r.body).at("a").get<int>()), {}};
     });
     server.add("PUT", "/throws", [](const avsync::HttpRequest&) -> avsync::HttpResponse { throw std::runtime_error("handler failed"); });
     const int port = free_port();
@@ -79,4 +78,18 @@ TEST_CASE("an exception in a handler is answered and the server goes on")
     CHECK(put(port, "/json", R"({"a":7})").find("HTTP/1.1 200") == 0);
     server.stop();
     thread.join();
+}
+
+TEST_CASE("very deep JSON is refused before the parse")
+{
+    auto nested = [](size_t depth) { return R"({"a":)" + std::string(depth - 1, '[') + std::string(depth - 1, ']') + "}"; };
+    CHECK_NOTHROW(avsync::parse_json(nested(64)));
+    CHECK_THROWS_AS(avsync::parse_json(nested(65)), nlohmann::json::exception);
+    CHECK_THROWS_AS(avsync::parse_json(nested(100000)), nlohmann::json::exception);
+    CHECK_THROWS_AS(avsync::parse_json(std::string(100000, '[')), nlohmann::json::exception);
+    CHECK(avsync::parse_json(nested(65), false).is_discarded());
+    CHECK(avsync::parse_json("[\"" + std::string(100, '[') + "\\\"" + std::string(100, '{') + "\"]").size() == 1);
+    std::string flat = "[0";
+    for (int i = 0; i < 1000; ++i) flat += ",[]";
+    CHECK(avsync::parse_json(flat + "]").size() == 1001);
 }

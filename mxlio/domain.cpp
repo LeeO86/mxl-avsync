@@ -4,7 +4,7 @@
 #include <mxl/mxl.h>
 #include <mxl/time.h>
 
-#include <nlohmann/json.hpp>
+#include "json.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -98,7 +98,7 @@ void interleave_slice(const uint8_t* first, size_t first_bytes, const uint8_t* s
 // The id in domain_def.json; empty when the file is missing or broken.
 std::string read_domain_id(const std::filesystem::path& def)
 {
-    const auto json = nlohmann::json::parse(read_text(def), nullptr, false);
+    const auto json = parse_json(read_text(def), false);
     return json.is_object() && json.contains("id") && json["id"].is_string() ? json["id"].get<std::string>() : "";
 }
 
@@ -108,7 +108,7 @@ FlowDesc parse_flow_json(const std::string& body, const std::string& domain_path
     desc.domain_path = domain_path;
     desc.domain_id = domain_id;
     desc.flow_id = fallback_id;
-    const auto json = nlohmann::json::parse(body, nullptr, false);
+    const auto json = parse_json(body, false);
     if (!json.is_object()) {
         return desc;
     }
@@ -133,6 +133,20 @@ FlowDesc parse_flow_json(const std::string& body, const std::string& domain_path
         desc.media_type.clear(); // a field of the wrong type: not a flow this process can read
     }
     return desc;
+}
+
+// Without exceptions: a link to itself or a directory without access is left out.
+std::vector<std::filesystem::path> subdirectories(const std::filesystem::path& root)
+{
+    std::vector<std::filesystem::path> found;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_error;
+        if (it->is_directory(entry_error) && !entry_error) {
+            found.push_back(it->path());
+        }
+    }
+    return found;
 }
 
 } // namespace
@@ -248,23 +262,21 @@ std::vector<FlowDesc> scan_flows(const std::string& root)
     if (std::filesystem::is_regular_file(root_path / "domain_def.json", ec)) {
         domains.push_back(root_path);
     }
-    if (std::filesystem::is_directory(root_path, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(root_path, ec)) {
-            if (entry.is_directory() && std::filesystem::is_regular_file(entry.path() / "domain_def.json", ec)) {
-                domains.push_back(entry.path());
-            }
+    for (const auto& path : subdirectories(root_path)) {
+        if (std::filesystem::is_regular_file(path / "domain_def.json", ec)) {
+            domains.push_back(path);
         }
     }
     for (const auto& domain : domains) {
         const std::string domain_id = read_domain_id(domain / "domain_def.json");
-        for (const auto& entry : std::filesystem::directory_iterator(domain, ec)) {
-            const auto name = entry.path().filename().string();
+        for (const auto& path : subdirectories(domain)) {
+            const auto name = path.filename().string();
             const std::string suffix = ".mxl-flow";
-            if (!entry.is_directory() || name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            if (!std::filesystem::is_regular_file(path / "flow_def.json", ec) || name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
                 continue;
             }
             const std::string fallback = name.substr(0, name.size() - suffix.size());
-            found.push_back(parse_flow_json(read_text(entry.path() / "flow_def.json"), domain.string(), domain_id, fallback));
+            found.push_back(parse_flow_json(read_text(path / "flow_def.json"), domain.string(), domain_id, fallback));
         }
     }
     return found;
