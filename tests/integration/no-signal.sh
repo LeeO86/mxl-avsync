@@ -20,6 +20,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Broken files of another writer below the MXL root must not end the analyzer.
+mkdir -p "$WORK/bad/x.mxl-flow" "$WORK/bad2"
+echo '{"id":"bad"}' > "$WORK/bad/domain_def.json"
+echo '{"id":"x","media_type":5,"frame_width":"w"}' > "$WORK/bad/x.mxl-flow/flow_def.json"
+echo '{"id":null}' > "$WORK/bad2/domain_def.json"
+
 GPORT=18990
 APORT=18992
 GAPI="http://127.0.0.1:$GPORT"

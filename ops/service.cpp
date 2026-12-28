@@ -862,13 +862,18 @@ void install_web(HttpServer& http, Runtime& rt)
         auto body = nlohmann::json::parse(request.body.empty() ? "{}" : request.body);
         std::vector<std::string> skipped;
         std::lock_guard lock(rt.mu);
-        apply_settings(rt.config, body.contains("settings") ? body["settings"] : body, &skipped);
+        try {
+            apply_settings(rt.config, body.contains("settings") ? body["settings"] : body, &skipped);
+        } catch (const std::exception& ex) {
+            return json_response({{"error", ex.what()}}, 400);
+        }
         return json_response({{"ok", true}, {"skipped", skipped}});
     });
     http.add("GET", "/api/v1/config/env", [&](const HttpRequest&) {
         std::lock_guard lock(rt.mu);
         std::ostringstream os;
-        for (auto it = config_settings(rt.config).begin(); it != config_settings(rt.config).end(); ++it) {
+        const auto settings = config_settings(rt.config);
+        for (auto it = settings.begin(); it != settings.end(); ++it) {
             os << it.key() << "=" << it.value().get<std::string>() << "\n";
         }
         return HttpResponse{200, "text/plain", os.str(), {}};

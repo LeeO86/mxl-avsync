@@ -7,8 +7,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -218,8 +222,23 @@ void HttpServer::handle(int fd)
     bool matched = false;
     for (const auto& [method, path, handler] : routes_) {
         if (method == request.method && (path == request.path || (!path.empty() && path.back() == '*' && request.path.rfind(path.substr(0, path.size() - 1), 0) == 0))) {
-            std::lock_guard lock(handler_mu_); // only the handler; reading and sending run unlocked
-            response = handler(request);
+            // A request must never end the process: what a handler does not catch is answered here.
+            std::string error;
+            try {
+                std::lock_guard lock(handler_mu_); // only the handler; reading and sending run unlocked
+                response = handler(request);
+            } catch (const nlohmann::json::exception& ex) {
+                response.status = 400; // broken JSON, or a value of the wrong type
+                error = ex.what();
+            } catch (const std::exception& ex) {
+                response.status = 500;
+                error = ex.what();
+            }
+            if (!error.empty()) {
+                response.body = nlohmann::json{{"error", error}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                std::cerr << nlohmann::json{{"level", "warn"}, {"event", "request_failed"}, {"method", method}, {"path", path},
+                    {"status", response.status}, {"reason", error}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+            }
             matched = true;
             break;
         }
