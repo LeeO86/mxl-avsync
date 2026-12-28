@@ -132,6 +132,7 @@ jobs:
           ./tests/integration/live.sh
           python3 tests/integration/phone_generator.py
           ./tests/integration/no-signal.sh
+          python3 tests/integration/reopen.py
           ./tests/integration/settings.sh
           ./tests/integration/source-image.sh
           ./tests/integration/ptp.sh

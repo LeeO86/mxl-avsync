@@ -96,12 +96,24 @@ A `serve` process has exactly one role. One generator can feed any number of ana
 
 | Thread | Job | Never waits for |
 | --- | --- | --- |
-| Video reader | Follows the routed video flow, reads every grain in order (a short stall is caught up; it jumps to the head only when more than half the flow history behind, counting the grains passed over; 2.0.4), waits for each grain, stamps its arrival time (§3.3), runs the marker detector on the marker regions only (§5.5), hands detections to the pairer. Handles `waiting`, `no_signal`, resync, flow re-creation, format change (as mxl-scopes §2) | pairer, result writer |
+| Video reader | Follows the routed video flow, reads every grain in order (a short stall is caught up; it jumps to the head only when more than half the flow history behind, counting the grains passed over; 2.0.4), waits for each grain, stamps its arrival time (§3.3), runs the marker detector on the marker regions only (§5.5), hands detections to the pairer. Handles `waiting`, `no_signal`, resync, flow re-creation, format change (as mxl-scopes §2). No new grain for 1 s: looks once per second for the flow again (see below) | pairer, result writer |
 | Audio reader | Follows the routed audio flow in windows of `AVSYNC_AUDIO_WINDOW_MS`, stamps arrival, runs the chirp detector on one channel (default: the first) | video reader |
 | QR worker | Decodes the QR region of a grain at most `AVSYNC_QR_RATE` times per second, off the media threads | readers |
 | Pairer | Pairs video and audio events by event id (§8), grades, keeps the statistics | readers |
 | Result writer | Draws the result picture at its own update rate (default 5 Hz) and writes it at the output rate (TAI paced, as the mxl-scopes writer) | pairer |
 | HTTP, WebSocket, NMOS | as the generator | media threads |
+
+**A flow that stops.** A writer that restarts makes new files under the same flow id. After 1 s
+without new data (not dependent on `AVSYNC_HOLD_MS`) the reader looks at the
+flow again, once per second, separately for video and audio:
+
+- New files at the same place (other inode): open them, no new IS-05 activation needed.
+- The same domain id and flow id in a second directory, for example an original and its
+  mirror: the reader moves only when its own copy stands still and the head of the other one
+  is newer than 500 ms. It never moves away from a copy that runs. At the start it takes a
+  running copy first, then an original before a `mirror-` directory.
+- A flow whose files libmxl calls invalid while they do not change: opened again at most
+  every 2 s, state `no_signal`, detail `flow is not valid`.
 
 The readers MUST NOT copy whole grains. The marker detector reads only its regions in place in the MXL ring and checks afterwards that the grain was not overwritten (as mxl-scopes §2.2).
 
