@@ -90,6 +90,7 @@ def clean_env():
 
 class Bench:
     def __init__(self, name, hold, legacy=False):
+        self.hold = hold
         self.legacy = {"AVSYNC_AUDIO_TIMECODE": "legacy"} if legacy else {}
         self.work = tempfile.mkdtemp(prefix=f"avs-reopen-{name}-", dir="/dev/shm")
         self.scan, self.stage = f"{self.work}/mxl", f"{self.work}/stage"
@@ -201,6 +202,8 @@ def replaced(b, kinds=("video", "audio")):
 def replaced_video(b):
     # The offset is in the sound, so it stays 0; the QR in the picture names the new generator.
     _, since = replaced(b, ("video",))
+    if b.legacy:
+        return 0, since  # the legacy QR has no name
     wait_for("the new picture", lambda: (b.status()["signal"] or {}).get("name") == "offset 60", LIMIT)
     return 0, since
 
@@ -328,7 +331,8 @@ def both_dead(b):
     time.sleep(3)
     before = b.resyncs()
     time.sleep(5)
-    assert b.resyncs() - before <= 1 and b.status()["input_state"] == "no_signal", (b.resyncs() - before, b.status()["input_state"])
+    state = "no_signal" if b.hold < 8000 else "running"
+    assert b.resyncs() - before <= 1 and b.status()["input_state"] == state, (b.resyncs() - before, b.status()["input_state"])
     Generator(b, f"{b.scan}/cam-b", 60)
     return 60, tai_ms()
 
