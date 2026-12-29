@@ -13,7 +13,9 @@
 
 ## [Unreleased]
 
-Draft of the release notes: [docs/release-notes-2.4.0.md](docs/release-notes-2.4.0.md).
+## 2.4.0 (2026-12-29)
+
+Release notes: [docs/release-notes-2.4.0.md](docs/release-notes-2.4.0.md).
 
 Container only; the phone apps stay Mobile 2.2.0.
 
