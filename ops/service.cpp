@@ -1216,6 +1216,18 @@ int run_service(Config config)
         std::cerr << nlohmann::json{{"level", "warn"}, {"event", "sender_state_ignored"}, {"path", rt.config.state_dir + "/senders.json"},
             {"reason", "not readable as JSON"}}.dump() << std::endl;
     }
+    if (rt.config.nmos_enable && rt.config.role == "analyzer" && !load_routes(rt.config.state_dir)) {
+        std::cerr << nlohmann::json{{"level", "warn"}, {"event", "route_state_ignored"}, {"path", rt.config.state_dir + "/routes.json"},
+            {"reason", "not a list of connections"}}.dump() << std::endl;
+    }
+    if (rt.config.nmos_enable && rt.config.nmos_host_address.empty()) {
+        std::string interface;
+        rt.config.nmos_host_address = first_host_address(&interface);
+        const bool found = !interface.empty();
+        std::cerr << nlohmann::json{{"level", found ? "info" : "warn"}, {"event", "nmos_host_address"}, {"address", rt.config.nmos_host_address},
+            {"reason", found ? "NMOS_HOST_ADDRESS is not set: the first address of the host, on " + interface
+                             : "NMOS_HOST_ADDRESS is not set and the host has no address of its own"}}.dump() << std::endl;
+    }
     std::signal(SIGTERM, on_signal);
     std::signal(SIGINT, on_signal);
     HttpServer web;
@@ -1511,6 +1523,7 @@ int run_service(Config config)
         callbacks.input_route = [](bool video) {
             const auto route = get_input_route(video);
             InputRoute out;
+            if (!route.enable) return out;
             out.enable = route.enable;
             out.domain_id = route.domain_id;
             out.flow_id = route.flow_id;

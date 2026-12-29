@@ -51,11 +51,6 @@
 namespace avsync {
 namespace {
 
-bool uuid_ok(const std::string& text)
-{
-    return text.size() == 36 && text[8] == '-' && text[13] == '-' && text[18] == '-' && text[23] == '-';
-}
-
 #if defined(AVSYNC_WITH_NMOS)
 utility::string_t us(const std::string& text)
 {
@@ -139,7 +134,7 @@ void require_free_port(int port)
     }
 }
 
-void apply_route(const nmos::resource& connection, const std::string& receiver_id, const NmosIds& ids)
+void apply_route(const nmos::resource& connection, const std::string& receiver_id, const NmosIds& ids, const std::string& state_dir)
 {
     if (su(connection.id) != receiver_id || !connection.data.has_field(U("active"))) {
         return;
@@ -162,13 +157,29 @@ void apply_route(const nmos::resource& connection, const std::string& receiver_i
     if (next.domain_id == "00000000-0000-0000-0000-000000000000") {
         next.domain_id.clear();
     }
-    if (!next.enable) {
-        next.flow_id.clear();
-        next.sender_id.clear();
-    } else if (active.has_field(U("sender_id")) && !active.at(U("sender_id")).is_null() && active.at(U("sender_id")).is_string()) {
-        next.sender_id = su(active.at(U("sender_id")).as_string());
+    if (active.has_field(U("sender_id")) && active.at(U("sender_id")).is_string()) {
+        next.sender_id = lower_case(su(active.at(U("sender_id")).as_string()));
     }
-    set_input_route(receiver_id == ids.video_receiver, next);
+    if (set_input_route(receiver_id == ids.video_receiver, next) && !save_routes(state_dir)) {
+        std::cerr << nlohmann::json{{"level", "error"}, {"event", "route_state_not_saved"}, {"path", state_dir + "/routes.json"}}.dump() << std::endl;
+    }
+}
+
+// The stored connection on IS-05 (/active and /staged) and in the IS-04 subscription of a new receiver.
+void restore_route(nmos::resource& receiver, nmos::resource& connection, const NmosInputRoute& route)
+{
+    auto& active = connection.data[U("active")];
+    auto& staged = connection.data[U("staged")];
+    active[U("master_enable")] = staged[U("master_enable")] = web::json::value::boolean(route.enable);
+    const auto text = [](const std::string& id) { return id.empty() ? web::json::value::null() : web::json::value::string(us(id)); };
+    active[U("sender_id")] = staged[U("sender_id")] = text(route.sender_id);
+    for (const auto& [key, id] : {std::pair{U("mxl_domain_id"), route.domain_id}, std::pair{U("mxl_flow_id"), route.flow_id}}) {
+        active[U("transport_params")][0][key] = text(id);
+        if (!id.empty()) { // else the default of a new receiver
+            staged[U("transport_params")][0][key] = text(id);
+        }
+    }
+    nmos::set_resource_subscription(receiver, route.enable, us(route.sender_id), nmos::tai_now());
 }
 #endif
 
@@ -367,8 +378,8 @@ void NmosNode::start()
                 .on_connection_activated([this](const nmos::resource&, const nmos::resource& connection) {
                     impl_->activations.fetch_add(1);
                     impl_->sender_activated(connection);
-                    apply_route(connection, impl_->ids.video_receiver, impl_->ids);
-                    apply_route(connection, impl_->ids.audio_receiver, impl_->ids);
+                    apply_route(connection, impl_->ids.video_receiver, impl_->ids, impl_->config.state_dir);
+                    apply_route(connection, impl_->ids.audio_receiver, impl_->ids, impl_->config.state_dir);
                 });
 
             auto server = nmos::experimental::make_node_server(node_model, implementation, log_model, gate);
@@ -521,12 +532,9 @@ void NmosNode::start()
                             receiver.data[U("caps")][U("constraint_sets")] = sets;
                         }
                         tag_group(receiver, "AVSync In", "Video");
-                        nmos::insert_resource(node_model.node_resources, std::move(receiver));
                         auto video_connection = nmos::make_connection_mxl_receiver(us(ids.video_receiver), utility::string_t{});
-                        video_connection.data[U("active")][U("master_enable")] = value::boolean(false);
-                        video_connection.data[U("staged")][U("master_enable")] = value::boolean(false);
-                        video_connection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = value::null();
-                        video_connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = value::null();
+                        restore_route(receiver, video_connection, get_input_route(true));
+                        nmos::insert_resource(node_model.node_resources, std::move(receiver));
                         nmos::insert_resource(node_model.connection_resources, std::move(video_connection));
 
                         auto audio_receiver = nmos::make_receiver(us(ids.audio_receiver), us(ids.device), nmos::transports::mxl, bindings, nmos::formats::audio,
@@ -544,12 +552,9 @@ void NmosNode::start()
                             audio_receiver.data[U("caps")][U("constraint_sets")] = web::json::value_of({set});
                         }
                         tag_group(audio_receiver, "AVSync In", "Audio");
-                        nmos::insert_resource(node_model.node_resources, std::move(audio_receiver));
                         auto audio_connection = nmos::make_connection_mxl_receiver(us(ids.audio_receiver), utility::string_t{});
-                        audio_connection.data[U("active")][U("master_enable")] = value::boolean(false);
-                        audio_connection.data[U("staged")][U("master_enable")] = value::boolean(false);
-                        audio_connection.data[U("active")][U("transport_params")][0][U("mxl_domain_id")] = value::null();
-                        audio_connection.data[U("active")][U("transport_params")][0][U("mxl_flow_id")] = value::null();
+                        restore_route(audio_receiver, audio_connection, get_input_route(false));
+                        nmos::insert_resource(node_model.node_resources, std::move(audio_receiver));
                         nmos::insert_resource(node_model.connection_resources, std::move(audio_connection));
 
                         if (config.result_enable) {

@@ -144,3 +144,43 @@ TEST_CASE("senders.json")
     std::filesystem::remove(file);
     std::filesystem::remove(dir);
 }
+
+TEST_CASE("routes.json")
+{
+    const std::string dir = temporary_directory();
+    const std::string file = dir + "/routes.json";
+    const NmosInputRoute video{true, "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", ""};
+    const NmosInputRoute audio{false, "", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"};
+    CHECK(load_routes(dir)); // no file: both off
+    CHECK(get_input_route(true) == NmosInputRoute{});
+    CHECK(set_input_route(true, video));
+    CHECK_FALSE(set_input_route(true, video));
+    CHECK(set_input_route(false, audio));
+    CHECK(save_routes(dir));
+    set_input_route(true, {});
+    set_input_route(false, {});
+    CHECK(load_routes(dir));
+    CHECK(get_input_route(true) == video);
+    CHECK(get_input_route(false) == audio);
+    // One connection that cannot be used does not take the other one with it.
+    std::ofstream(file, std::ios::trunc) << R"({"video":{"enable":true,"domain_id":"","flow_id":"33333333-3333-4333-8333-33333333333Z","sender_id":""},)"
+                                         << R"("audio":{"enable":true,"domain_id":"","flow_id":"AAAAAAAA-3333-4333-8333-333333333333","sender_id":""}})";
+    CHECK_FALSE(load_routes(dir));
+    CHECK(get_input_route(true) == NmosInputRoute{});
+    CHECK(get_input_route(false).flow_id == "aaaaaaaa-3333-4333-8333-333333333333");
+    for (const char* text : {"", "{", "[]", R"({"video":1})", R"({"video":{"enable":true}})", R"({"video":{"enable":"yes","domain_id":"","flow_id":"","sender_id":""}})"}) {
+        std::ofstream(file, std::ios::trunc) << text;
+        CHECK_FALSE(load_routes(dir));
+        CHECK(get_input_route(true) == NmosInputRoute{});
+    }
+    std::filesystem::remove(file);
+    std::filesystem::remove(dir);
+}
+
+TEST_CASE("the first address of the host")
+{
+    std::string interface;
+    const std::string address = first_host_address(&interface);
+    CHECK((address == "127.0.0.1") == interface.empty());
+    CHECK(address.rfind("169.254.", 0) != 0);
+}
