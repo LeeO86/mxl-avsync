@@ -34,18 +34,40 @@ static std::string hostname()
     return short_host(buf);
 }
 
-std::string env_or(const char* key, const std::string& fallback, std::map<std::string, std::string>& from_env)
+bool parse_bool(const std::string& value, const char* key)
 {
-    if (const char* value = std::getenv(key); value != nullptr) {
-        from_env[key] = value;
-        return value;
+    const std::string text = lower_case(value);
+    if (text == "true" || text == "1" || text == "yes" || text == "on") {
+        return true;
     }
-    return fallback;
+    if (text == "false" || text == "0" || text == "no" || text == "off") {
+        return false;
+    }
+    throw std::runtime_error(std::string(key) + " must be true or false (also 1/0, yes/no, on/off), not \"" + value + "\"");
 }
 
-bool parse_bool(const std::string& text)
+std::string log_level_value(const std::string& value)
 {
-    return text == "1" || text == "true" || text == "TRUE" || text == "yes";
+    const std::string text = lower_case(value);
+    for (const char* level : {"trace", "debug", "info", "warn", "warning", "error"}) {
+        if (text == level) {
+            return text;
+        }
+    }
+    throw std::runtime_error("LOG_LEVEL must be trace, debug, info, warn or error, not \"" + value + "\"");
+}
+
+// AVSYNC_STATE_DIR, or its second name STATE_DIR. Empty: not set.
+std::string state_dir_from_environment()
+{
+    const char* own = std::getenv("AVSYNC_STATE_DIR");
+    const char* common = std::getenv("STATE_DIR");
+    const std::string first = own ? own : "";
+    const std::string second = common ? common : "";
+    if (!first.empty() && !second.empty() && first != second) {
+        throw std::runtime_error("AVSYNC_STATE_DIR and STATE_DIR are two names of one setting, but have different values");
+    }
+    return first.empty() ? second : first;
 }
 
 double num(const std::string& text, const char* key)
@@ -130,7 +152,7 @@ int event_rate_value(const std::string& value) {
 
 bool is_restart_key(const std::string& key)
 {
-    return key == "AVSYNC_ROLE" || key == "AVSYNC_STATE_DIR" || key == "AVSYNC_CONFIG_FILE" || key == "AVSYNC_AUDIO_LEAD_MS" || key == "AVSYNC_VIDEO_LEAD_MS"
+    return key == "AVSYNC_ROLE" || key == "AVSYNC_STATE_DIR" || key == "STATE_DIR" || key == "AVSYNC_CONFIG_FILE" || key == "AVSYNC_AUDIO_LEAD_MS" || key == "AVSYNC_VIDEO_LEAD_MS"
         || key == "AVSYNC_AUDIO_WINDOW_MS" || key == "AVSYNC_VIDEO_FORMAT" || key == "AVSYNC_AUDIO_CHANNELS" || key.rfind("AVSYNC_RESULT_", 0) == 0
         || key == "AVSYNC_PTP_STATUS_URL" || key == "AVSYNC_PTP_SOCKET" || key == "AVSYNC_CLOCK_MAX_ERROR_US" || key.rfind("MXL_", 0) == 0 || key.rfind("NMOS_", 0) == 0
         || key.rfind("WEB_", 0) == 0 || key == "HOST_ID" || key == "WIDGET_FRAME_ANCESTORS" || key == "LOG_FORMAT" || key == "SHUTDOWN_TIMEOUT_S";
@@ -183,8 +205,8 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.host_id = hostname();
     std::map<std::string, std::string> file_values;
     const char* file_env = std::getenv("AVSYNC_CONFIG_FILE");
-    std::string state = std::getenv("AVSYNC_STATE_DIR") ? std::getenv("AVSYNC_STATE_DIR") : "/config";
-    const std::string path = (file_env && *file_env) ? file_env : state + "/config.json";
+    const std::string state = state_dir_from_environment();
+    const std::string path = (file_env && *file_env) ? file_env : (state.empty() ? "/config" : state) + "/config.json";
     {
         std::ifstream in(path);
         if (in) {
@@ -201,14 +223,15 @@ Config load_config(const std::map<std::string, std::string>& extra)
         }
     }
     auto pick = [&](const char* key, const std::string& fallback) {
-        if (const char* env = std::getenv(key)) {
+        // An empty value means: not set.
+        if (const char* env = std::getenv(key); env && *env) {
             config.from_env[key] = env;
             return std::string(env);
         }
-        if (auto it = extra.find(key); it != extra.end()) {
+        if (auto it = extra.find(key); it != extra.end() && !it->second.empty()) {
             return it->second;
         }
-        if (auto it = file_values.find(key); it != file_values.end()) {
+        if (auto it = file_values.find(key); it != file_values.end() && !it->second.empty()) {
             return it->second;
         }
         return fallback;
@@ -220,17 +243,24 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.chirp_ms = static_cast<int>(num(pick("AVSYNC_CHIRP_MS", "30"), "AVSYNC_CHIRP_MS"));
     config.chirp_low_hz = num(pick("AVSYNC_CHIRP_LOW_HZ", "700"), "AVSYNC_CHIRP_LOW_HZ");
     config.chirp_high_hz = num(pick("AVSYNC_CHIRP_HIGH_HZ", "2500"), "AVSYNC_CHIRP_HIGH_HZ");
-    config.state_dir = pick("AVSYNC_STATE_DIR", "/config");
+    config.state_dir = state.empty() ? pick("AVSYNC_STATE_DIR", "/config") : state;
+    if (!state.empty()) {
+        config.from_env["AVSYNC_STATE_DIR"] = state;
+    }
     config.config_file = pick("AVSYNC_CONFIG_FILE", "");
     config.video_format = pick("AVSYNC_VIDEO_FORMAT", "1080p50");
     config.audio_channels = static_cast<int>(num(pick("AVSYNC_AUDIO_CHANNELS", "2"), "AVSYNC_AUDIO_CHANNELS"));
     config.offset_ms = num(pick("AVSYNC_AV_OFFSET_MS", "0"), "AVSYNC_AV_OFFSET_MS");
     config.chirp_level_dbfs = num(pick("AVSYNC_CHIRP_LEVEL_DBFS", "-12"), "AVSYNC_CHIRP_LEVEL_DBFS");
-    config.audio_enable = parse_bool(pick("AVSYNC_AUDIO_ENABLE", "true"));
+    config.audio_enable = parse_bool(pick("AVSYNC_AUDIO_ENABLE", "true"), "AVSYNC_AUDIO_ENABLE");
     config.audio_lead_ms = static_cast<int>(num(pick("AVSYNC_AUDIO_LEAD_MS", "20"), "AVSYNC_AUDIO_LEAD_MS"));
     config.video_lead_ms = static_cast<int>(num(pick("AVSYNC_VIDEO_LEAD_MS", "20"), "AVSYNC_VIDEO_LEAD_MS"));
     config.qr_period_ms = static_cast<int>(num(pick("AVSYNC_QR_PERIOD_MS", "1000"), "AVSYNC_QR_PERIOD_MS"));
-    config.host_id = short_host(pick("HOST_ID", config.host_id));
+    // Set but empty stays "localhost" as before: the ids are made from it.
+    config.host_id = std::getenv("HOST_ID") ? short_host(std::getenv("HOST_ID")) : short_host(pick("HOST_ID", config.host_id));
+    if (std::getenv("HOST_ID")) {
+        config.from_env["HOST_ID"] = std::getenv("HOST_ID");
+    }
     config.nmos_seed = pick("NMOS_SEED", config.host_id + "-avsync");
     config.test_id = pick("AVSYNC_TEST_ID", "");
     config.title = pick("AVSYNC_TITLE", "");
@@ -250,8 +280,8 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.source_emit_video_ms = pick("AVSYNC_SOURCE_EMIT_VIDEO_MS", "");
     config.source_emit_audio_ms = pick("AVSYNC_SOURCE_EMIT_AUDIO_MS", "");
     config.stats_window = static_cast<int>(num(pick("AVSYNC_STATS_WINDOW", "120"), "AVSYNC_STATS_WINDOW"));
-    config.event_log = parse_bool(pick("AVSYNC_EVENT_LOG", "true"));
-    config.result_enable = parse_bool(pick("AVSYNC_RESULT_ENABLE", "true"));
+    config.event_log = parse_bool(pick("AVSYNC_EVENT_LOG", "true"), "AVSYNC_EVENT_LOG");
+    config.result_enable = parse_bool(pick("AVSYNC_RESULT_ENABLE", "true"), "AVSYNC_RESULT_ENABLE");
     config.result_format = pick("AVSYNC_RESULT_FORMAT", "960x540");
     config.result_rate = static_cast<int>(num(pick("AVSYNC_RESULT_RATE", "25"), "AVSYNC_RESULT_RATE"));
     config.hold_ms = static_cast<int>(num(pick("AVSYNC_HOLD_MS", "1000"), "AVSYNC_HOLD_MS"));
@@ -259,28 +289,32 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.ptp_socket = pick("AVSYNC_PTP_SOCKET", "");
     config.clock_max_error_us = static_cast<int>(num(pick("AVSYNC_CLOCK_MAX_ERROR_US", "100"), "AVSYNC_CLOCK_MAX_ERROR_US"));
     config.mxl_domain_scan = pick("MXL_DOMAIN_SCAN_PATH", "/Volumes/mxl");
-    config.mxl_output_domain_id = pick("MXL_OUTPUT_DOMAIN_ID", uuid_v5("mxl-avsync/" + config.seed() + "/domain"));
+    config.mxl_output_domain_id = pick("MXL_OUTPUT_DOMAIN_ID", "");
+    config.mxl_output_domain_id_given = !config.mxl_output_domain_id.empty();
+    if (!config.mxl_output_domain_id_given) {
+        config.mxl_output_domain_id = uuid_v5("mxl-avsync/" + config.seed() + "/domain");
+    }
     config.mxl_output_domain_dir = pick("MXL_OUTPUT_DOMAIN_DIR", config.mxl_domain_scan + "/avsync-" + config.mxl_output_domain_id.substr(0, 8));
+    config.mxl_output_domain_id = lower_case(config.mxl_output_domain_id);
     config.mxl_history_ns = static_cast<int64_t>(num(pick("MXL_HISTORY_DURATION_NS", "200000000"), "MXL_HISTORY_DURATION_NS"));
-    config.mxl_cleanup_on_exit = parse_bool(pick("MXL_CLEANUP_ON_EXIT", "false"));
-    config.nmos_enable = parse_bool(pick("NMOS_ENABLE", "true"));
+    config.mxl_cleanup_on_exit = parse_bool(pick("MXL_CLEANUP_ON_EXIT", "false"), "MXL_CLEANUP_ON_EXIT");
+    config.nmos_enable = parse_bool(pick("NMOS_ENABLE", "true"), "NMOS_ENABLE");
     config.nmos_registry_address = pick("NMOS_REGISTRY_ADDRESS", "");
     config.nmos_registry_port = static_cast<int>(num(pick("NMOS_REGISTRY_PORT", "3210"), "NMOS_REGISTRY_PORT"));
     config.nmos_query_address = pick("NMOS_QUERY_ADDRESS", config.nmos_registry_address);
     config.nmos_query_port = static_cast<int>(num(pick("NMOS_QUERY_PORT", std::to_string(config.nmos_registry_port + 1)), "NMOS_QUERY_PORT"));
-    config.nmos_dns_sd = parse_bool(pick("NMOS_DNS_SD", "false"));
+    config.nmos_dns_sd = parse_bool(pick("NMOS_DNS_SD", "false"), "NMOS_DNS_SD");
     config.nmos_port = static_cast<int>(num(pick("NMOS_PORT", "3332"), "NMOS_PORT"));
     config.nmos_label = pick("NMOS_LABEL", "");
     config.nmos_tags = nmos_tags_value(pick("NMOS_TAGS", "{}"));
     config.nmos_host_address = pick("NMOS_HOST_ADDRESS", "127.0.0.1");
-    config.web_enable = parse_bool(pick("WEB_ENABLE", "true"));
+    config.web_enable = parse_bool(pick("WEB_ENABLE", "true"), "WEB_ENABLE");
     config.web_port = static_cast<int>(num(pick("WEB_PORT", "8180"), "WEB_PORT"));
     config.widget_frame_ancestors = pick("WIDGET_FRAME_ANCESTORS", "'self'");
-    config.log_level = pick("LOG_LEVEL", "info");
+    config.log_level = log_level_value(pick("LOG_LEVEL", "info"));
     config.log_format = pick("LOG_FORMAT", "json");
     config.shutdown_timeout_s = static_cast<int>(num(pick("SHUTDOWN_TIMEOUT_S", "10"), "SHUTDOWN_TIMEOUT_S"));
     validate(config);
-    (void)env_or;
     return config;
 }
 
@@ -350,7 +384,7 @@ void apply_settings(Config& config, const nlohmann::json& flat, std::vector<std:
         else if (key == "AVSYNC_AUDIO_CHANNELS") next.audio_channels = static_cast<int>(num(value, key.c_str()));
         else if (key == "AVSYNC_AV_OFFSET_MS") next.offset_ms = num(value, key.c_str());
         else if (key == "AVSYNC_CHIRP_LEVEL_DBFS") next.chirp_level_dbfs = num(value, key.c_str());
-        else if (key == "AVSYNC_AUDIO_ENABLE") next.audio_enable = parse_bool(value);
+        else if (key == "AVSYNC_AUDIO_ENABLE") next.audio_enable = parse_bool(value, key.c_str());
         else if (key == "AVSYNC_TITLE") next.title = value;
         else if (key == "AVSYNC_SOURCE") next.source = value;
         else if (key == "AVSYNC_SUBTITLE") next.subtitle = value;
@@ -368,8 +402,8 @@ void apply_settings(Config& config, const nlohmann::json& flat, std::vector<std:
         else if (key == "AVSYNC_AUDIO_THRESHOLD") next.audio_threshold = num(value, key.c_str());
         else if (key == "AVSYNC_AUDIO_CHANNEL") next.audio_channel = static_cast<int>(num(value, key.c_str()));
         else if (key == "AVSYNC_QR_RATE") next.qr_rate = static_cast<int>(num(value, key.c_str()));
-        else if (key == "AVSYNC_RESULT_ENABLE") next.result_enable = parse_bool(value);
-        else if (key == "LOG_LEVEL") next.log_level = value;
+        else if (key == "AVSYNC_RESULT_ENABLE") next.result_enable = parse_bool(value, key.c_str());
+        else if (key == "LOG_LEVEL") next.log_level = log_level_value(value);
         else if (is_restart_key(key)) {
             continue;
         } else {

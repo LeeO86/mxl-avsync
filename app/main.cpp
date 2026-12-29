@@ -197,6 +197,9 @@ int main(int argc, char** argv)
         }
         try {
             return avsync::run_service(std::move(config));
+        } catch (const avsync::ConfigError& ex) {
+            std::cerr << ex.what() << "\n";
+            return 78;
         } catch (const std::exception& ex) {
             std::cerr << ex.what() << "\n";
             return 75;
