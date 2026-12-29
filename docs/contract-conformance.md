@@ -2,7 +2,7 @@
 
 How mxl-avsync (the container, not the phone apps) meets the contract for MXL media functions. Status: met, gap, or not applicable. § means `SPECIFICATION.md`. "Tested with the image" means by hand with the container image, not in CI. A SHOULD that is not met is a gap too, with "SHOULD" in the text.
 
-101 met, 30 gaps, 58 not applicable.
+104 met, 27 gaps, 58 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -57,15 +57,15 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | NMOS-13 | met | §10.4. |
 | NMOS-14 | met | Default `false`, then no registry is searched and none is announced to. |
 | NMOS-15 | met | Registry gone and back empty: the node returns, `tests/integration/contract.py`. |
-| NMOS-16 | gap | The address is `NMOS_HOST_ADDRESS`, but without it the default is `127.0.0.1`, not the first other IPv4 address. |
-| NMOS-17 | gap | See NMOS-16: `127.0.0.1` is announced when the setting is missing. |
+| NMOS-16 | met | `NMOS_HOST_ADDRESS`, else the first IPv4 address that is not loopback or link-local, named in the log. `tests/integration/connections.py`. |
+| NMOS-17 | met | See NMOS-16. `127.0.0.1` only when it is set, or with a warning when the host has no other address. |
 | NMOS-18 | not applicable | There are no public URLs. |
 | NMOS-19 | met | Also with `auto` in a PATCH, `tests/integration/contract.py`. |
 | NMOS-20 | met | `tests/integration/contract.py`, `nmos.sh`. MXL parameters need v1.2 of the Connection API. |
 | NMOS-21 | met | `tests/integration/reopen.py` "off_on". |
 | NMOS-22 | met | `tests/integration/contract.py`. The exception is NMOS-26. |
 | NMOS-23 | met | State `waiting`, then `running` when the flow appears. |
-| NMOS-24 | gap | The connections of the analyzer are not stored. After a restart it is `not_routed`. |
+| NMOS-24 | met | `routes.json`; reader, IS-05 and IS-04 are the same after SIGTERM and SIGKILL. `tests/integration/connections.py`. |
 | NMOS-25 | met | It only reads other flows from the Query API. |
 | NMOS-26 | gap | Another flow id on a sender is refused with 400. `master_enable: false` stops a sender and removes its flow (`tests/integration/sender_enable.py`). But a receiver accepts a PATCH with only a `sender_id` and stays `not_routed`. |
 | NMOS-27 | met | The API answers as soon as the process listens. |
@@ -91,11 +91,11 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | SHD-6 | met | See SHD-5. |
 | STA-1 | met | `AVSYNC_STATE_DIR`, default `/config`. |
 | STA-2 | not applicable | There is no library and no recording. |
-| STA-3 | met | `docs/platform-handoff.md`: the source picture and `senders.json` are the only stored files. |
+| STA-3 | met | `docs/platform-handoff.md`: the source picture, `senders.json` and `routes.json` are the only stored files. |
 | STA-4 | met | Read before the start of the media. |
 | STA-5 | met | Temporary file, sync, rename (`util/files.hpp`). |
-| STA-6 | met | A picture and three yes/no values; both are read by every version that knows them. |
-| STA-7 | met | A picture or a `senders.json` that cannot be read is skipped with a warning. |
+| STA-6 | met | A picture, three yes/no values and the ids of two connections; there is one format of each so far. |
+| STA-7 | met | A picture, a `senders.json` or a connection that cannot be read is skipped with a warning. |
 | STA-8 | not applicable | There is no library. |
 | STA-9 | not applicable | There is no library. |
 | STA-10 | not applicable | There is no library. |

@@ -13,13 +13,17 @@
 
 ## [Unreleased]
 
+Draft of the release notes: [docs/release-notes-2.4.0.md](docs/release-notes-2.4.0.md).
+
 Container only; the phone apps stay Mobile 2.2.0.
 
 ### Changes to know before the update
 
 - **`master_enable: false` on a sender now stops it.** The flow is removed from the disk, and `true` makes it again with the same id, usually within 0.1 s (2160p50 with 1 s of history: 0.5 s). Before, the PATCH was accepted and the function went on writing. Look for controllers that send `false` without meaning it.
 - **A sender that is off stays off** after a restart and an update (`senders.json` in the state directory). `/readyz` is 200 with senders off. An activation that was scheduled and is still waiting is lost at a restart. With `NMOS_ENABLE=false` all senders are on.
-- **Going back to 2.3.0 or older:** that version does not know `senders.json`, so every sender is on air again. The next update reads the old file and switches the sender off again; delete `senders.json` before it if that is not wanted.
+- **The analyzer takes its connections up again after a restart** (`routes.json` in the state directory). Before, it came back as `not_routed` until a controller connected it again. A receiver that was off stays off.
+- **Without `NMOS_HOST_ADDRESS` the node announces the first IPv4 address of the host**, not `127.0.0.1` any more; the log names it (`nmos_host_address`). Set it when the host has several networks, or to `127.0.0.1` for a node that only this host may use.
+- **Going back to 2.3.0 or older:** that version does not know `senders.json` and `routes.json`, so every sender is on air again and the analyzer is not connected. The next update reads the old files: it switches the senders off again and connects the analyzer as before. Delete the two files before it if that is not wanted.
 - **Settings that started before and end with 78 now:**
   - A true/false setting with any other text, for example `ture`, `2`, `"true "`, `" "`, `enabled`. These counted as false.
   - `LOG_LEVEL` with any other word than `trace`, `debug`, `info`, `warn` (`warning`), `error`, for example `verbose` or `critical`. Before, it was ignored. The API refuses it with 400.

@@ -355,7 +355,7 @@ See §11: the chirps are audible test tones and are muted by one control.
 | Video source, flow, sender | `AVSync Result Video` | `AVSync Result:Video` |
 
 - Receiver caps (BCP-004-01): video as §5.4; audio `audio/float32`, 48 kHz, 1–64 channels.
-- IS-05 behaviour as mxl-scopes §6: an activation is accepted even if the flow is not there yet (`waiting`, backoff 250 ms → 5 s); `master_enable: false` stops the reader (`not_routed`); the active routes are saved in `<AVSYNC_STATE_DIR>/routes.json` and restored at start, into the readers and into IS-05 and the IS-04 subscriptions.
+- IS-05 behaviour as mxl-scopes §6: an activation is accepted even if the flow is not there yet (`waiting`, backoff 250 ms → 5 s); `master_enable: false` stops the reader (`not_routed`); the active routes are saved in `<AVSYNC_STATE_DIR>/routes.json` and restored at start, into the readers and into IS-05 and the IS-04 subscriptions. A receiver that was off stays off, with the ids it had. A connection in that file that cannot be used counts as off (log `route_state_ignored`); a change that cannot be stored is still made (log `route_state_not_saved`). With `NMOS_ENABLE=false` the file is not read.
 - **Recreated flows:** a writer that restarts recreates its flow with the same id. Each reader MUST detect it (the data file changed, `MXL_ERR_FLOW_INVALID`, or the head stuck for ≥ 1 s) and reopen with a fresh MXL instance, releasing the old reader first (the mxl-st2110-gateway and mxl-srt-gateway lesson). No stale mapping of a deleted flow.
 - Each grain's size is checked before it is read (the multiviewer 1080i lesson).
 
@@ -578,7 +578,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `NMOS_PORT` | 3332 (+3333 reserved) | restart |
 | `NMOS_SEED` | `<HOST_ID>-avsync` | restart |
 | `NMOS_LABEL` | empty (`HOST_ID`) | restart |
-| `NMOS_HOST_ADDRESS` | first non-loopback IPv4 | restart |
+| `NMOS_HOST_ADDRESS` (the address that NMOS announces) | the first IPv4 address of the host that is not loopback or link-local, in the order of the interfaces; the log names it (`nmos_host_address`). `127.0.0.1` with a warning when there is none | restart |
 | `NMOS_TAGS` (JSON object: tag name to list of strings, added to node and device) | `{}` | restart |
 | `WEB_ENABLE` | `true` | restart |
 | `WEB_PORT` | 8180 | restart |
