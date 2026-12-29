@@ -2,6 +2,7 @@
 
 #include "http.hpp"
 #include "json.hpp"
+#include "files.hpp"
 #include "ptp.hpp"
 #include <iostream>
 #include "paths.hpp"
@@ -14,9 +15,9 @@
 #include "engine.hpp"
 #include "preview.hpp"
 #endif
+#include "route.hpp"
 #ifdef AVSYNC_WITH_NMOS
 #include "node.hpp"
-#include "route.hpp"
 #endif
 
 #include <algorithm>
@@ -63,7 +64,20 @@ constexpr std::array<double, 59> kAbsBuckets{0.0005, 0.001, 0.002, 0.003, 0.004,
     0.4, 0.41, 0.42, 0.43, 0.44, 0.45, 0.46, 0.47, 0.48, 0.49, 0.5, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.59, 0.6,
     0.7, 0.8, 1, 1.5, 2, 3, 5, 10};
 
+// The media threads that must run (MediaThread in engine.hpp).
+constexpr std::array<const char*, 4> kMediaThreads{"video writer", "audio writer", "analyzer", "result writer"};
+constexpr auto kMediaThreadLimit = std::chrono::seconds(10);
+
+struct Output {
+    bool open = false; // the flow of the sender exists
+    std::string error; // why it could not be made
+};
+
 struct Runtime {
+    // Last round of each media thread; empty until its first one.
+    std::array<std::optional<std::chrono::steady_clock::time_point>, kMediaThreads.size()> beats;
+    std::string stalled; // the media threads that hang, for the log
+    std::array<Output, kSenderPorts.size()> outputs; // per SenderPort
     Config config;
     std::mutex mu;
     bool stopped = false;
@@ -84,6 +98,7 @@ struct Runtime {
     double late_audio = 0;
     double resyncs = 0;
     double input_skipped = 0;
+    double input_missing_samples = 0;
     std::map<std::string, double> event_results; // events_total{result}: counted when an event closes
     // Absolute latency per essence (0 video, 1 audio): cumulative histogram and mismatch counter.
     std::array<std::array<double, kAbsBuckets.size()>, 2> abs_bucket{};
@@ -127,6 +142,36 @@ struct Runtime {
     std::string tag_emit_video_flow;
     std::string tag_emit_audio_flow;
 };
+
+// The senders of this role.
+std::vector<size_t> sender_ports(const Runtime& rt)
+{
+    if (rt.config.role == "generator") return {0, 1};
+    return rt.result_wanted ? std::vector<size_t>{2} : std::vector<size_t>{};
+}
+
+// A media thread that must run and has not moved for 10 s, or "". Never while the process ends.
+std::string stalled_threads(const Runtime& rt)
+{
+    std::string names;
+    const auto now = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < kMediaThreads.size() && !g_stop; ++i) {
+        if (rt.beats[i] && now - *rt.beats[i] > kMediaThreadLimit) {
+            names += (names.empty() ? "" : ", ") + std::string(kMediaThreads[i]);
+        }
+    }
+    return names;
+}
+
+nlohmann::json senders_json(const Runtime& rt)
+{
+    nlohmann::json body = nlohmann::json::object();
+    for (const size_t port : sender_ports(rt)) {
+        const bool enabled = sender_enabled(static_cast<SenderPort>(port));
+        body[kSenderPorts[port]] = {{"enabled", enabled}, {"writing", rt.outputs[port].open}, {"detail", enabled ? rt.outputs[port].error : "off by NMOS"}};
+    }
+    return body;
+}
 
 // Every closed event is counted once under one result. "quality": paired but a part was invalid.
 constexpr const char* kEventResults[] = {"paired", "missing_audio", "missing_video", "duplicate", "ambiguous", "out_of_range", "quality", "other"};
@@ -367,6 +412,11 @@ std::string metrics_text(Runtime& rt)
         os << "# TYPE mxl_avsync_generator_render_budget_seconds gauge\n";
         os << "mxl_avsync_generator_render_budget_seconds " << budget << "\n";
     }
+    os << "# HELP mxl_avsync_sender_enabled IS-05 master_enable of a sender: 0 when a controller switched it off\n";
+    os << "# TYPE mxl_avsync_sender_enabled gauge\n";
+    for (const size_t port : sender_ports(rt)) {
+        os << "mxl_avsync_sender_enabled{sender=\"" << kSenderPorts[port] << "\"} " << (sender_enabled(static_cast<SenderPort>(port)) ? 1 : 0) << "\n";
+    }
     os << "# TYPE mxl_avsync_input_state gauge\n";
     for (const char* state : {"waiting", "no_signal", "not_routed", "running", "format_mismatch"}) {
         const int on = ana && rt.input_state == state ? 1 : 0;
@@ -376,6 +426,9 @@ std::string metrics_text(Runtime& rt)
     os << "# HELP mxl_avsync_input_grains_skipped_total Input video grains the analyzer did not analyse (written invalid, overwritten, or jumped over after a long stall)\n";
     os << "# TYPE mxl_avsync_input_grains_skipped_total counter\n";
     os << "mxl_avsync_input_grains_skipped_total{essence=\"video\"} " << rt.input_skipped << "\n";
+    os << "# HELP mxl_avsync_input_missing_samples_total Input audio samples (per channel) the analyzer jumped over, because they could not be read in time\n";
+    os << "# TYPE mxl_avsync_input_missing_samples_total counter\n";
+    os << "mxl_avsync_input_missing_samples_total{input=\"audio\"} " << rt.input_missing_samples << "\n";
     os << "# TYPE mxl_avsync_input_resyncs_total counter\n";
     os << "mxl_avsync_input_resyncs_total{essence=\"video\"} " << rt.resyncs << "\nmxl_avsync_input_resyncs_total{essence=\"audio\"} " << rt.resyncs << "\n";
     os << "# TYPE mxl_avsync_events_total counter\n";
@@ -531,9 +584,12 @@ void install_web(HttpServer& http, Runtime& rt)
         std::lock_guard lock(rt.mu);
         const auto age = std::chrono::steady_clock::now() - rt.heartbeat;
         const bool media_live = rt.media_live;
-        const bool heartbeat_ok = age < std::chrono::seconds(5);
-        const bool ok = heartbeat_ok && media_live;
-        return json_response({{"status", ok ? "ok" : (media_live ? "stale" : "domain")}}, ok ? 200 : 503);
+        const bool heartbeat_ok = g_stop || age < std::chrono::seconds(5);
+        const std::string stalled = stalled_threads(rt);
+        const bool ok = heartbeat_ok && media_live && stalled.empty();
+        nlohmann::json body = {{"status", ok ? "ok" : (media_live ? "stale" : "domain")}};
+        if (!stalled.empty()) body["reason"] = "media thread has not moved for 10 s: " + stalled;
+        return json_response(body, ok ? 200 : 503);
     });
     http.add("GET", "/readyz", [&](const HttpRequest&) {
         std::lock_guard lock(rt.mu);
@@ -541,7 +597,7 @@ void install_web(HttpServer& http, Runtime& rt)
         // Controllers may wait for deployment readiness before connecting receivers.
         // Route and signal health belong in status/metrics, outside this gate.
         const bool process_up = !g_stop && rt.media_live
-            && std::chrono::steady_clock::now() - rt.heartbeat < std::chrono::seconds(5);
+            && std::chrono::steady_clock::now() - rt.heartbeat < std::chrono::seconds(5) && stalled_threads(rt).empty();
         bool outputs_created = !rt.video_flow.empty() && !rt.audio_flow.empty();
         if (rt.config.role == "analyzer") {
 #ifdef AVSYNC_WITH_MXL
@@ -550,6 +606,11 @@ void install_web(HttpServer& http, Runtime& rt)
             outputs_created = true;
 #endif
         }
+#ifdef AVSYNC_WITH_MXL
+        for (const size_t port : sender_ports(rt)) { // a sender that is off has no flow
+            outputs_created = outputs_created && (rt.outputs[port].open || !sender_enabled(static_cast<SenderPort>(port)));
+        }
+#endif
         const char* reason = !process_up ? "stopping, or the media engine does not run"
             : !outputs_created ? "output flows not created"
             : want_registry && !rt.nmos_was_registered ? "not registered in the NMOS registry yet"
@@ -573,7 +634,7 @@ void install_web(HttpServer& http, Runtime& rt)
             {"timecode_packets_skipped", rt.timecode_skipped}, {"input_state", rt.input_state}, {"detail", rt.media_detail},
             {"nmos_enable", rt.config.nmos_enable}, {"nmos_port", rt.config.nmos_port}, {"nmos_registered", rt.nmos_registered},
             {"audio_enable", rt.config.audio_enable}, {"video_flow", rt.video_flow}, {"audio_flow", rt.audio_flow},
-            {"result_flow", rt.result_flow}, {"result_domain", rt.result_domain},
+            {"result_flow", rt.result_flow}, {"result_domain", rt.result_domain}, {"senders", senders_json(rt)},
             {"width", rt.frame_width}, {"height", rt.frame_height}, {"grain_rows", rt.grain_rows},
             {"interlaced", rt.interlaced_flow}, {"video_rate_fps", rt.frame_rate_fps}, {"signal", signal_json(rt)},
             {"ptp", clock_status_json(rt)}, {rt.config.role == "generator" ? "emit_offsets" : "source_emit_offsets",
@@ -668,9 +729,7 @@ void install_web(HttpServer& http, Runtime& rt)
         const auto path = dir / ("source-ident" + ext);
         const auto temp = dir / ("source-ident.upload" + ext);
         {
-            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-            out.write(body.data(), static_cast<std::streamsize>(body.size()));
-            if (!out) {
+            if (!write_synced(temp.string(), body)) {
                 std::filesystem::remove(temp, ec);
                 return json_response({{"error", "could not store source image"}}, 500);
             }
@@ -1143,6 +1202,20 @@ int run_service(Config config)
                 {"path", path.string()}, {"reason", error}}.dump() << std::endl;
         }
     }
+#ifdef AVSYNC_WITH_MXL
+    if (rt.config.mxl_output_domain_id_given && !sender_ports(rt).empty()) {
+        const std::string have = output_domain_id(rt.config.mxl_output_domain_dir);
+        if (!have.empty() && have != rt.config.mxl_output_domain_id) {
+            throw ConfigError("MXL_OUTPUT_DOMAIN_ID is " + rt.config.mxl_output_domain_id + ", but the domain in " + rt.config.mxl_output_domain_dir
+                + " (MXL_OUTPUT_DOMAIN_DIR) has the id " + have + "; nothing was written there");
+        }
+    }
+#endif
+    // Without NMOS nobody could switch a sender on again, so all are on.
+    if (rt.config.nmos_enable && !load_senders(rt.config.state_dir)) {
+        std::cerr << nlohmann::json{{"level", "warn"}, {"event", "sender_state_ignored"}, {"path", rt.config.state_dir + "/senders.json"},
+            {"reason", "not readable as JSON"}}.dump() << std::endl;
+    }
     std::signal(SIGTERM, on_signal);
     std::signal(SIGINT, on_signal);
     HttpServer web;
@@ -1185,6 +1258,12 @@ int run_service(Config config)
             {
                 std::lock_guard lock(rt.mu);
                 rt.heartbeat = std::chrono::steady_clock::now();
+                const std::string stalled = stalled_threads(rt);
+                if (stalled != rt.stalled) {
+                    std::cerr << nlohmann::json{{"level", stalled.empty() ? "info" : "error"}, {"event", stalled.empty() ? "media_thread_moves_again" : "media_thread_stalled"},
+                        {"threads", stalled.empty() ? rt.stalled : stalled}}.dump() << std::endl;
+                    rt.stalled = stalled;
+                }
             }
 #ifdef AVSYNC_WITH_NMOS
             if (nmos_node) {
@@ -1269,6 +1348,7 @@ int run_service(Config config)
         }
     });
 #ifdef AVSYNC_WITH_MXL
+    std::atomic<bool> media_ended{false};
     std::thread media([&] {
         LiveCallbacks callbacks;
         callbacks.copy_config = [&] {
@@ -1287,6 +1367,19 @@ int run_service(Config config)
             std::lock_guard lock(rt.mu);
             rt.result_flow = flow;
             rt.result_domain = domain;
+        };
+        callbacks.sender_enabled = [](OutputSender sender) { return sender_enabled(static_cast<SenderPort>(sender)); };
+        callbacks.set_output = [&](OutputSender sender, bool open, const std::string& why) {
+            std::lock_guard lock(rt.mu);
+            rt.outputs[static_cast<size_t>(sender)] = Output{open, why};
+        };
+        callbacks.beat = [&](MediaThread thread) {
+            std::lock_guard lock(rt.mu);
+            rt.beats[static_cast<size_t>(thread)] = std::chrono::steady_clock::now();
+        };
+        callbacks.count_input_missing = [&](uint64_t samples) {
+            std::lock_guard lock(rt.mu);
+            rt.input_missing_samples += static_cast<double>(samples);
         };
         callbacks.set_signal = [&](const std::optional<QrPayload>& signal) {
             std::lock_guard lock(rt.mu);
@@ -1426,6 +1519,7 @@ int run_service(Config config)
         };
 #endif
         run_live_media(g_stop, std::move(callbacks));
+        media_ended = true;
     });
 #endif
     while (!g_stop) {
@@ -1433,7 +1527,18 @@ int run_service(Config config)
     }
     // Order of a clean end: media, NMOS node, own domain.
 #ifdef AVSYNC_WITH_MXL
-    if (media.joinable()) media.join();
+    // A media thread that hangs must not keep the node in the registry: after half the time the end goes on without it.
+    for (int i = 0; i < std::max(4, rt.config.shutdown_timeout_s) * 50 && !media_ended; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!media_ended) {
+        std::cerr << nlohmann::json{{"level", "error"}, {"event", "shutdown_without_media"}, {"reason", "a media thread hangs"}}.dump() << std::endl;
+#ifdef AVSYNC_WITH_NMOS
+        if (nmos_node) nmos_node->stop();
+#endif
+        std::_Exit(143);
+    }
+    media.join();
 #endif
 #ifdef AVSYNC_WITH_NMOS
     if (nmos_node) {

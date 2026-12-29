@@ -5,7 +5,7 @@
 
 The files stay in /dev/shm (the path is printed); every run uses a new directory.
 """
-import json, os, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import atexit, json, os, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
@@ -116,6 +116,7 @@ def environment(role, **extra):
 def start(role, **extra):
     log = open(f"{WORK}/log-{role}.txt", "a")
     process = subprocess.Popen([BIN, "serve"], env=environment(role, **extra), stdout=log, stderr=log)
+    atexit.register(process.kill)  # a test that ends early leaves nothing running
     wait_for(f"{role} answers", lambda: process.poll() is not None or http(f"{API}/livez"))
     return process
 
@@ -215,6 +216,17 @@ def main():
     wait_for("refused", lambda: http(f"{API}/livez")[0] == 503)
     code, _ = stop(process)
     check("a domain with another id is neither written nor removed", code == 143 and os.listdir(foreign) == ["domain_def.json"], os.listdir(foreign))
+    code, text = ends_with(MXL_OUTPUT_DOMAIN_DIR=foreign, MXL_OUTPUT_DOMAIN_ID="55555555-5555-4555-8555-555555555555", **offline)
+    check("with MXL_OUTPUT_DOMAIN_ID, another id: 78, both ids in the text, nothing written", code == 78 and "44444444-" in text and "55555555-" in text
+          and os.listdir(foreign) == ["domain_def.json"], (code, text[-300:], os.listdir(foreign)))
+    capitals = f"{WORK}/mxl/capitals"
+    os.makedirs(capitals)
+    with open(f"{capitals}/domain_def.json", "w") as file:
+        file.write('{"id":"ABCDEFAB-4444-4444-8444-444444444444"}')
+    process = start("generator", MXL_OUTPUT_DOMAIN_DIR=capitals, MXL_OUTPUT_DOMAIN_ID="abcdefab-4444-4444-8444-444444444444", **offline)
+    wait_for("writing", lambda: http(f"{API}/readyz")[0] == 200, 5)
+    code, _ = stop(process)
+    check("the same id in capitals is the same domain", code == 143, code)
     root = f"{WORK}/root"
     os.makedirs(f"{root}/other")
     with open(f"{root}/other/domain_def.json", "w") as file:
@@ -281,9 +293,14 @@ def main():
 
     print("exit codes")
     for name, extra in {"NMOS_TAGS": {"NMOS_TAGS": '{"a":"b"}'}, "AVSYNC_EVENT_RATE": {"AVSYNC_EVENT_RATE": "4"},
-                        "NMOS_PORT": {"NMOS_PORT": str(WEB)}, "WEB_PORT": {"WEB_PORT": "80x"}, "AVSYNC_ROLE": {"role": "none"}}.items():
+                        "NMOS_PORT": {"NMOS_PORT": str(WEB)}, "WEB_PORT": {"WEB_PORT": "80x"}, "AVSYNC_ROLE": {"role": "none"},
+                        "NMOS_ENABLE": {"NMOS_ENABLE": "ture"}, "MXL_CLEANUP_ON_EXIT": {"MXL_CLEANUP_ON_EXIT": "true "},
+                        "LOG_LEVEL": {"LOG_LEVEL": "verbose"}, "STATE_DIR": {"STATE_DIR": f"{WORK}/other-state"}}.items():
         code, text = ends_with(**extra)
         check(f"wrong {name}: 78 and the name", code == 78 and name in text, (code, text[-300:]))
+    process = start("generator", NMOS_ENABLE="No", LOG_LEVEL="", AVSYNC_EVENT_RATE="", MXL_OUTPUT_DOMAIN_ID="", AVSYNC_STATE_DIR="", STATE_DIR=f"{WORK}/state")
+    wait_for("writing", lambda: http(f"{API}/readyz")[0] == 200)
+    check("empty means not set, STATE_DIR is the second name", stop(process)[0] == 143)
     for name in ("WEB_PORT", "NMOS_PORT"):
         with socket.create_server(("0.0.0.0", 18920)):
             code, text = ends_with(**{name: "18920"})

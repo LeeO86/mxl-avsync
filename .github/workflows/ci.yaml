@@ -136,6 +136,8 @@ jobs:
           ./tests/integration/no-signal.sh
           python3 tests/integration/reopen.py
           python3 tests/integration/contract.py
+          python3 tests/integration/sender_enable.py
+          python3 tests/integration/liveness.py
           ./tests/integration/settings.sh
           ./tests/integration/source-image.sh
           ./tests/integration/ptp.sh

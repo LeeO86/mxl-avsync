@@ -5,6 +5,7 @@
 #include <mxl/time.h>
 
 #include "json.hpp"
+#include "uuid.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -99,11 +100,11 @@ void interleave_slice(const uint8_t* first, size_t first_bytes, const uint8_t* s
     }
 }
 
-// The id in domain_def.json; empty when the file is missing or broken.
+// The id in domain_def.json, in lower case; empty when the file is missing or broken.
 std::string read_domain_id(const std::filesystem::path& def)
 {
     const auto json = parse_json(read_text(def), false);
-    return json.is_object() && json.contains("id") && json["id"].is_string() ? json["id"].get<std::string>() : "";
+    return json.is_object() && json.contains("id") && json["id"].is_string() ? lower_case(json["id"].get<std::string>()) : "";
 }
 
 FlowDesc parse_flow_json(const std::string& body, const std::string& domain_path, const std::string& domain_id, const std::string& fallback_id)
@@ -117,7 +118,7 @@ FlowDesc parse_flow_json(const std::string& body, const std::string& domain_path
         return desc;
     }
     try {
-        desc.flow_id = json.value("id", fallback_id);
+        desc.flow_id = lower_case(json.value("id", fallback_id));
         desc.media_type = json.value("media_type", "");
         desc.interlace_mode = json.value("interlace_mode", "progressive");
         desc.interlaced = desc.interlace_mode.rfind("interlaced", 0) == 0;
@@ -177,6 +178,11 @@ bool path_on_tmpfs(const std::string& path)
     }
     bool tmpfs = false;
     return mxlIsTmpFs(cursor.c_str(), &tmpfs) == MXL_STATUS_OK && tmpfs;
+}
+
+std::string output_domain_id(const std::string& path)
+{
+    return read_domain_id(std::filesystem::path(path) / "domain_def.json");
 }
 
 bool ensure_output_domain(const std::string& path, const std::string& id, int64_t history_ns, std::string* error)

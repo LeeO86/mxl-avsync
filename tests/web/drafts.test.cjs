@@ -146,3 +146,12 @@ test('one Title control edits the persisted source caption through refresh and A
   await a.saveGenerator();assert.equal(backend.state.generator.source,'New title');
   assert.equal(a.signalDirty,false);
 });
+
+test('the header names the senders that a controller switched off', () => {
+  const a=app(server().fetch);
+  assert.equal(a.sendersOff,'');
+  a.status={senders:{video:{enabled:false},audio:{enabled:true}}};
+  assert.equal(a.sendersOff,'video off by NMOS');
+  a.status={senders:{video:{enabled:false},audio:{enabled:false}}};
+  assert.equal(a.sendersOff,'video, audio off by NMOS');
+});
