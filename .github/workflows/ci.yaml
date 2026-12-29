@@ -1,7 +1,9 @@
 name: ci
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call: # container.yaml, for a version tag
 env:
   MXL_REF: 218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
   NMOS_CPP_REF: fe303849527394b03bdedc8f161f377fe458bb62

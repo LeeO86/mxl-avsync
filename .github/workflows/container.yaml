@@ -15,13 +15,30 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # A release image is only built from a commit that passes every unit and integration test,
+  # also when the workflow is started by hand on a tag.
+  tests:
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   build-and-push:
+    needs: tests
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (needs.tests.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ steps.image.outputs.name }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Image name (GHCR needs lower case)
+        id: image
+        run: echo "name=${REGISTRY}/${IMAGE_NAME,,}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -33,10 +50,15 @@ jobs:
 
       - id: version
         name: Image version
-        # A v* tag must match the version the binary reports and CMakeLists.txt, its release notes must
-        # exist, and a release image is never pushed twice.
+        # A tag must be vX.Y.Z and match the version the binary reports and CMakeLists.txt, its release notes
+        # must exist, and a release image is never pushed twice.
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::${GITHUB_REF#refs/tags/} is not a version tag (vX.Y.Z)"
+            exit 1
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="${GITHUB_REF#refs/tags/v}"
             code="$(sed -n 's/^inline constexpr char kAppVersion\[\] = "\(.*\)";/\1/p' core/include/avsync/avsync.hpp)"
             cmake="$(sed -n 's/^project(mxl-avsync VERSION \([0-9.]*\) .*/\1/p' CMakeLists.txt)"
@@ -45,8 +67,12 @@ jobs:
               exit 1
             fi
             [[ -s "docs/release-notes-$tag.md" ]] || { echo "::error::docs/release-notes-$tag.md is missing"; exit 1; }
-            if docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME,,}:$tag" >/dev/null 2>&1; then
-              echo "::error::image $tag already exists; a release tag is never moved (tag a new version instead)"
+            # Only the answer "not found" lets the push go on, not a network or login error.
+            if answer="$(docker buildx imagetools inspect "${IMAGE}:${tag}" 2>&1)"; then
+              echo "::error::${IMAGE}:${tag} already exists; a release tag is never moved (tag a new version instead)"
+              exit 1
+            elif [[ "$answer" != *"${IMAGE}:${tag}: not found"* ]]; then
+              echo "::error::cannot tell whether ${IMAGE}:${tag} exists: ${answer}"
               exit 1
             fi
             echo "version=$tag" >> "$GITHUB_OUTPUT"
@@ -57,13 +83,11 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=raw,value=nightly-dev,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
-            type=sha,prefix=git-
+            type=sha,prefix=git-,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
           flavor: |
             latest=false
           labels: |
@@ -85,13 +109,21 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # A job of its own: when only this one fails, it can run again without a second push of the image.
+  release:
+    needs: build-and-push
+    if: ${{ !cancelled() && needs.build-and-push.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
       - name: GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          DIGEST: ${{ needs.build-and-push.outputs.digest }}
         run: |
           ver="${GITHUB_REF_NAME#v}"
-          image="${REGISTRY}/${IMAGE_NAME,,}"
-          { cat "docs/release-notes-$ver.md"; printf '\n## Image\n\n```\n%s\n%s\n```\n' "$image:$ver" "$image@$DIGEST"; } > "$RUNNER_TEMP/notes.md"
+          { cat "docs/release-notes-$ver.md"; printf '\n## Image\n\n```\n%s\n%s\n```\n' "$IMAGE:$ver" "$IMAGE@$DIGEST"; } > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --title "mxl-avsync $ver" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
