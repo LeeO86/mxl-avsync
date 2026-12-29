@@ -2,7 +2,7 @@
 
 How mxl-avsync (the container, not the phone apps) meets the contract for MXL media functions. Status: met, gap, or not applicable. § means `SPECIFICATION.md`. "Tested with the image" means by hand with the container image, not in CI. A SHOULD that is not met is a gap too, with "SHOULD" in the text.
 
-98 met, 33 gaps, 58 not applicable.
+101 met, 30 gaps, 58 not applicable.
 
 | Id | Status | Evidence |
 | --- | --- | --- |
@@ -13,15 +13,15 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | CFG-1 | met | `app/config.cpp`; one optional JSON file (`AVSYNC_CONFIG_FILE`). |
 | CFG-2 | met | `load_config()` in `app/config.cpp`. |
 | CFG-3 | met | Unknown variables are never read. |
-| CFG-4 | gap | Exit 78 with the name of the setting (`tests/integration/contract.py`). But a wrong true/false value counts as false, and a few numbers (for example `AVSYNC_RESULT_RATE`, `AVSYNC_HOLD_MS`) have no limits. |
+| CFG-4 | gap | Exit 78 with the name of the setting (`tests/integration/contract.py`). But a few numbers (for example `AVSYNC_RESULT_RATE`, `AVSYNC_HOLD_MS`) have no limits. |
 | CFG-5 | met | §10. |
-| CFG-6 | met | §10.4. `STATE_DIR` is for new functions; here it is `AVSYNC_STATE_DIR`. |
+| CFG-6 | met | §10.4. `STATE_DIR` is the second name of `AVSYNC_STATE_DIR` (`tests/unit/test_config.cpp`). |
 | CFG-7 | met | There are no secrets; the export says `"secrets": false`. |
 | CFG-8 | met | Nothing is fetched from the internet. |
 | CFG-9 | met | The environment wins over `config.json` (CFG-2); the function writes no settings. |
 | MXL-1 | met | `scan_flows()` in `mxlio/domain.cpp`; two domains with one id: the running one, then the original. `tests/integration/reopen.py`. |
 | MXL-2 | met | `ensure_output_domain()`; `tests/integration/live.sh`. |
-| MXL-3 | met | The file stays, `/livez` is 503 and the detail names both ids. `tests/integration/contract.py`. |
+| MXL-3 | met | Exit 78 when `MXL_OUTPUT_DOMAIN_ID` is set. Without it `/livez` is 503. The file stays and the text names both ids. `tests/integration/contract.py`. |
 | MXL-4 | met | A directory with another id is not written (MXL-3). |
 | MXL-5 | met | `domain_def.json` and `options.json` are only written when they are missing. |
 | MXL-6 | met | No `hostIPC` in `deploy/`; tested with the image in its own IPC namespace. |
@@ -31,7 +31,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | MXL-10 | met | §17 (flows per role) and `docs/performance.md` (tmpfs). |
 | MXL-11 | met | Audio 720 samples: a commit is 480, up to 720 at the start of an event. Video 1. |
 | MXL-12 | met | `tests/integration/reopen.py`: 24 cases, the new picture and the new sound within 3 s. |
-| MXL-13 | gap | Video grains are counted (`input_grains_skipped_total`, `input_resyncs_total`). Missing audio samples are not. |
+| MXL-13 | met | `input_grains_skipped_total`, `input_resyncs_total`, `input_missing_samples_total` (`tests/integration/liveness.py`). |
 | MXL-14 | not applicable | The analyzer waits for each grain; there is no read delay. |
 | MXL-15 | met | Commit in `docker/Dockerfile` and `.github/workflows/ci.yaml`. |
 | MXL-16 | not applicable | A rule for the whole installation; the commit is in the label `io.dmf.mxl.revision` and in `mxl_avsync_info`. |
@@ -67,7 +67,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | NMOS-23 | met | State `waiting`, then `running` when the flow appears. |
 | NMOS-24 | gap | The connections of the analyzer are not stored. After a restart it is `not_routed`. |
 | NMOS-25 | met | It only reads other flows from the Query API. |
-| NMOS-26 | gap | Another flow id on a sender is refused with 400. But a sender accepts `master_enable: false` and goes on writing, and a receiver accepts a PATCH with only a `sender_id` and stays `not_routed`. |
+| NMOS-26 | gap | Another flow id on a sender is refused with 400. `master_enable: false` stops a sender and removes its flow (`tests/integration/sender_enable.py`). But a receiver accepts a PATCH with only a `sender_id` and stays `not_routed`. |
 | NMOS-27 | met | The API answers as soon as the process listens. |
 | NET-1 | met | `WEB_PORT`, `NMOS_PORT` (+ 1 for the WebSocket). |
 | NET-2 | met | `tests/integration/live.sh` runs several instances on one host. |
@@ -77,7 +77,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | NET-6 | not applicable | There are no listeners inside the container only. |
 | NET-7 | gap | One port and no other hosts. SHOULD: absolute paths (`/api/...`), so not under a sub-path. |
 | NET-8 | gap | SHOULD: a source picture is sent in one request. |
-| HLT-1 | met | Heartbeat of the process and the own domain. |
+| HLT-1 | met | Heartbeat of the process and of each media thread, and the own domain. `tests/integration/liveness.py`. |
 | HLT-2 | met | `tests/integration/contract.py`, `nmos-registry.sh`. "Registered" means that the Query API has returned the node; after an unclean end this can still be the record of the old process. |
 | HLT-3 | met | `tests/integration/nmos-registry.sh`: an analyzer without routes is ready. |
 | HLT-4 | gap | One slow or silent client does not matter (`tests/integration/slow_client.py`), and idle connections on the web port make room (`tests/unit/test_http.cpp`). But 32 clients that send a body slowly can hold `/livez` for up to 10 s, and very many idle connections on `NMOS_PORT` use up the file descriptors. Not measured under full load. |
@@ -91,11 +91,11 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | SHD-6 | met | See SHD-5. |
 | STA-1 | met | `AVSYNC_STATE_DIR`, default `/config`. |
 | STA-2 | not applicable | There is no library and no recording. |
-| STA-3 | met | `docs/platform-handoff.md`: the source picture is the only stored file. |
+| STA-3 | met | `docs/platform-handoff.md`: the source picture and `senders.json` are the only stored files. |
 | STA-4 | met | Read before the start of the media. |
-| STA-5 | gap | The source picture is written to a temporary file and renamed, but not synced first. |
-| STA-6 | met | Only a picture. |
-| STA-7 | met | A picture that cannot be read is skipped with a warning. |
+| STA-5 | met | Temporary file, sync, rename (`util/files.hpp`). |
+| STA-6 | met | A picture and three yes/no values; both are read by every version that knows them. |
+| STA-7 | met | A picture or a `senders.json` that cannot be read is skipped with a warning. |
 | STA-8 | not applicable | There is no library. |
 | STA-9 | not applicable | There is no library. |
 | STA-10 | not applicable | There is no library. |
@@ -119,7 +119,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | OBS-5 | met | `mxl_avsync_info`. |
 | OBS-6 | met | `clock_synchronized`, `clock_tai_offset_seconds`. |
 | OBS-7 | not applicable | No real-time scheduling. |
-| OBS-8 | gap | Late and missed frames per output, skipped input grains, resyncs. Audio gaps are not counted (MXL-13). |
+| OBS-8 | met | Late and missed frames per output, skipped input grains, missing input samples, resyncs. |
 | OBS-9 | met | Counters in memory, on a web thread. |
 | OBS-10 | gap | JSON lines with a level on stderr. The messages of nmos-cpp and of a failed start are plain text, and there is no general rate limit (SHOULD). |
 | OBS-11 | met | `tests/integration/contract.py`. |
@@ -175,12 +175,12 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | CLS-4 | not applicable | Not a gateway. |
 | CLS-5 | not applicable | Not a gateway. |
 | CLS-6 | not applicable | Not a replication agent. |
-| REL-1 | met | A version is never pushed twice (`.github/workflows/container.yaml`). |
+| REL-1 | met | A version is never pushed twice, and there are no moving tags like `2.3` (`.github/workflows/container.yaml`). |
 | REL-2 | met | `CHANGELOG.md`. |
 | REL-3 | met | `.github/workflows/container.yaml`, `docker/Dockerfile`. |
-| REL-4 | met | The image build runs the unit tests; the integration tests run on every push. |
+| REL-4 | met | An image for a version tag is only built after every unit and integration test (`.github/workflows/container.yaml`). |
 | REL-5 | met | `tests/integration/contract.py`. |
-| REL-6 | gap | README, changelog, licence, `NOTICE`, `deploy/`. The table of settings is in SPECIFICATION §10, not in README. |
+| REL-6 | gap | README, changelog, licence, `NOTICE`, `THIRD_PARTY_LICENSES.md`, `deploy/`. The table of settings is in SPECIFICATION §10, not in README. |
 | REL-7 | met | No details of an installation. |
 | REL-8 | gap | From 2.3.0 on, the image digest is added. Commit, MXL commit, rollback and hardware tests are not listed for every release. |
 | REL-9 | met | "What changes for the platform" in the release notes. |

@@ -11,6 +11,46 @@
   black mask), QR code to the project site. Board files CERN-OHL-P-2.0, firmware MIT.
   A first batch of 10 is ordered; not tested yet.
 
+## [Unreleased]
+
+Container only; the phone apps stay Mobile 2.2.0.
+
+### Changes to know before the update
+
+- **`master_enable: false` on a sender now stops it.** The flow is removed from the disk, and `true` makes it again with the same id, usually within 0.1 s (2160p50 with 1 s of history: 0.5 s). Before, the PATCH was accepted and the function went on writing. Look for controllers that send `false` without meaning it.
+- **A sender that is off stays off** after a restart and an update (`senders.json` in the state directory). `/readyz` is 200 with senders off. An activation that was scheduled and is still waiting is lost at a restart. With `NMOS_ENABLE=false` all senders are on.
+- **Going back to 2.3.0 or older:** that version does not know `senders.json`, so every sender is on air again. The next update reads the old file and switches the sender off again; delete `senders.json` before it if that is not wanted.
+- **Settings that started before and end with 78 now:**
+  - A true/false setting with any other text, for example `ture`, `2`, `"true "`, `" "`, `enabled`. These counted as false.
+  - `LOG_LEVEL` with any other word than `trace`, `debug`, `info`, `warn` (`warning`), `error`, for example `verbose` or `critical`. Before, it was ignored. The API refuses it with 400.
+  - `MXL_OUTPUT_DOMAIN_ID` that is not the id in `MXL_OUTPUT_DOMAIN_DIR`. Before, the function ran with `/livez` 503. Without `MXL_OUTPUT_DOMAIN_ID` that stays so.
+  - `AVSYNC_STATE_DIR` and `STATE_DIR` with different values.
+- **Settings that mean something else now:**
+  - `True`, `on`, `ON`, `Yes` count as true; they counted as false.
+  - `STATE_DIR` works as a second name of `AVSYNC_STATE_DIR`; it was ignored. A value that is already set there takes effect now.
+  - An empty value means "not set", so the default counts. `NMOS_ENABLE=""`, `WEB_ENABLE=""`, `AVSYNC_AUDIO_ENABLE=""`, `AVSYNC_EVENT_LOG=""` and `AVSYNC_RESULT_ENABLE=""` were false and are true now; `WIDGET_FRAME_ANCESTORS=""` was no limit text and is `'self'` now; an empty number ended the start with 78. `HOST_ID=""` stays as it was, because the NMOS ids are made from it.
+- **The image has no `AVSYNC_STATE_DIR` of its own any more.** The default is still `/config`.
+- **There are no moving image tags `2.x` and `2` any more.** Use the full version. The old ones stay on the last version that had them.
+- The licence label of the image is `MIT AND GPL-2.0-or-later`: the source code stays MIT, but FFmpeg from Ubuntu is built with x264.
+
+### Changed
+
+- `/livez` is 503 when a media thread has not moved for 10 s, with its name in `reason` and in the log (`media_thread_stalled`). A missing input, registry or controller never makes it 503.
+- When a media thread hangs at the end of the process, the NMOS node is still removed from the registry and the process ends with 143 after half of `SHUTDOWN_TIMEOUT_S`. The output domain then stays on the disk.
+- Domain and flow ids are compared without regard to capitals.
+- `null` for the MXL ids of a sender means `auto`.
+- The image for a version tag is only built after every unit and integration test, also when the workflow is started by hand, and only when the registry says that the version does not exist yet.
+
+### Added
+
+- `senders` in `/api/v1/status`, a note in the header of the web UI ("video off by NMOS"), the metric `mxl_avsync_sender_enabled{sender}` and the log lines `sender_enabled` and `sender_disabled` with the address of the client.
+- Metric `mxl_avsync_input_missing_samples_total{input="audio"}`: input samples the analyzer was too late for.
+- `THIRD_PARTY_LICENSES.md`, and the licence texts and the list of Ubuntu packages in the image under `/usr/share/doc/mxl-avsync/`.
+
+### Fixed
+
+- The uploaded source picture is synced to the disk before it replaces the old one.
+
 ## 2.3.0 (2026-12-28)
 
 Release notes: [docs/release-notes-2.3.0.md](docs/release-notes-2.3.0.md). Container only; the phone apps stay Mobile 2.2.0.
