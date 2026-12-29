@@ -138,6 +138,7 @@ jobs:
           python3 tests/integration/contract.py
           python3 tests/integration/sender_enable.py
           python3 tests/integration/liveness.py
+          python3 tests/integration/connections.py
           ./tests/integration/settings.sh
           ./tests/integration/source-image.sh
           ./tests/integration/ptp.sh

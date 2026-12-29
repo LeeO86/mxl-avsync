@@ -11,6 +11,10 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <unistd.h>
 
 namespace avsync {
@@ -199,6 +203,28 @@ void validate(const Config& config)
 
 } // namespace
 
+std::vector<HostAddress> host_addresses()
+{
+    std::vector<HostAddress> found;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) != 0) {
+        return found;
+    }
+    for (const auto* item = list; item != nullptr; item = item->ifa_next) {
+        if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_INET || (item->ifa_flags & IFF_UP) == 0 || (item->ifa_flags & IFF_LOOPBACK) != 0) {
+            continue;
+        }
+        char text[INET_ADDRSTRLEN] = {};
+        ::inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(item->ifa_addr)->sin_addr, text, sizeof(text));
+        const std::string address = text;
+        if (address.rfind("127.", 0) != 0 && address.rfind("169.254.", 0) != 0) {
+            found.push_back({address, item->ifa_name});
+        }
+    }
+    ::freeifaddrs(list);
+    return found;
+}
+
 Config load_config(const std::map<std::string, std::string>& extra)
 {
     Config config;
@@ -307,7 +333,7 @@ Config load_config(const std::map<std::string, std::string>& extra)
     config.nmos_port = static_cast<int>(num(pick("NMOS_PORT", "3332"), "NMOS_PORT"));
     config.nmos_label = pick("NMOS_LABEL", "");
     config.nmos_tags = nmos_tags_value(pick("NMOS_TAGS", "{}"));
-    config.nmos_host_address = pick("NMOS_HOST_ADDRESS", "127.0.0.1");
+    config.nmos_host_address = pick("NMOS_HOST_ADDRESS", "");
     config.web_enable = parse_bool(pick("WEB_ENABLE", "true"), "WEB_ENABLE");
     config.web_port = static_cast<int>(num(pick("WEB_PORT", "8180"), "WEB_PORT"));
     config.widget_frame_ancestors = pick("WIDGET_FRAME_ANCESTORS", "'self'");

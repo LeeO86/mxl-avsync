@@ -20,6 +20,20 @@ inline std::string lower_case(std::string text)
     return text;
 }
 
+inline bool uuid_ok(const std::string& text)
+{
+    if (text.size() != 36) {
+        return false;
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? text[i] != '-' : std::string("0123456789abcdefABCDEF").find(text[i]) == std::string::npos) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string websocket_accept(std::string_view client_key);
 
 } // namespace avsync

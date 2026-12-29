@@ -1216,6 +1216,25 @@ int run_service(Config config)
         std::cerr << nlohmann::json{{"level", "warn"}, {"event", "sender_state_ignored"}, {"path", rt.config.state_dir + "/senders.json"},
             {"reason", "not readable as JSON"}}.dump() << std::endl;
     }
+    if (rt.config.nmos_enable && rt.config.role == "analyzer" && !load_routes(rt.config.state_dir)) {
+        std::cerr << nlohmann::json{{"level", "warn"}, {"event", "route_state_ignored"}, {"path", rt.config.state_dir + "/routes.json"},
+            {"reason", "not a list of connections"}}.dump() << std::endl;
+    }
+    if (rt.config.nmos_enable && rt.config.nmos_host_address.empty()) {
+        auto found = host_addresses();
+        const bool none = found.empty();
+        if (none) found.push_back({"127.0.0.1", "lo"});
+        nlohmann::json interfaces = nlohmann::json::array();
+        for (const auto& item : found) {
+            rt.config.nmos_host_addresses.push_back(item.address);
+            interfaces.push_back(item.interface);
+        }
+        rt.config.nmos_host_address = found.front().address;
+        std::cerr << nlohmann::json{{"level", none ? "warn" : "info"}, {"event", "nmos_host_address"}, {"addresses", rt.config.nmos_host_addresses}, {"interfaces", interfaces},
+            {"reason", none ? "NMOS_HOST_ADDRESS is not set and the host has no address of its own" : "NMOS_HOST_ADDRESS is not set: all addresses of the host"}}.dump() << std::endl;
+    } else {
+        rt.config.nmos_host_addresses = {rt.config.nmos_host_address};
+    }
     std::signal(SIGTERM, on_signal);
     std::signal(SIGINT, on_signal);
     HttpServer web;
@@ -1511,6 +1530,7 @@ int run_service(Config config)
         callbacks.input_route = [](bool video) {
             const auto route = get_input_route(video);
             InputRoute out;
+            if (!route.enable) return out;
             out.enable = route.enable;
             out.domain_id = route.domain_id;
             out.flow_id = route.flow_id;
