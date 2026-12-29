@@ -1221,12 +1221,19 @@ int run_service(Config config)
             {"reason", "not a list of connections"}}.dump() << std::endl;
     }
     if (rt.config.nmos_enable && rt.config.nmos_host_address.empty()) {
-        std::string interface;
-        rt.config.nmos_host_address = first_host_address(&interface);
-        const bool found = !interface.empty();
-        std::cerr << nlohmann::json{{"level", found ? "info" : "warn"}, {"event", "nmos_host_address"}, {"address", rt.config.nmos_host_address},
-            {"reason", found ? "NMOS_HOST_ADDRESS is not set: the first address of the host, on " + interface
-                             : "NMOS_HOST_ADDRESS is not set and the host has no address of its own"}}.dump() << std::endl;
+        auto found = host_addresses();
+        const bool none = found.empty();
+        if (none) found.push_back({"127.0.0.1", "lo"});
+        nlohmann::json interfaces = nlohmann::json::array();
+        for (const auto& item : found) {
+            rt.config.nmos_host_addresses.push_back(item.address);
+            interfaces.push_back(item.interface);
+        }
+        rt.config.nmos_host_address = found.front().address;
+        std::cerr << nlohmann::json{{"level", none ? "warn" : "info"}, {"event", "nmos_host_address"}, {"addresses", rt.config.nmos_host_addresses}, {"interfaces", interfaces},
+            {"reason", none ? "NMOS_HOST_ADDRESS is not set and the host has no address of its own" : "NMOS_HOST_ADDRESS is not set: all addresses of the host"}}.dump() << std::endl;
+    } else {
+        rt.config.nmos_host_addresses = {rt.config.nmos_host_address};
     }
     std::signal(SIGTERM, on_signal);
     std::signal(SIGINT, on_signal);

@@ -110,7 +110,7 @@ def environment(role, **extra):
                AVSYNC_VIDEO_FORMAT="720p50", AVSYNC_STATE_DIR=f"{WORK}/state", MXL_DOMAIN_SCAN_PATH=f"{WORK}/mxl",
                MXL_OUTPUT_DOMAIN_DIR=f"{WORK}/mxl/{role}", MXL_CLEANUP_ON_EXIT="true")
     env.update(extra)
-    return env
+    return {key: value for key, value in env.items() if value is not None}  # None: not set
 
 
 def start(role, **extra):

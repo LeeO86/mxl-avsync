@@ -57,7 +57,7 @@ How mxl-avsync (the container, not the phone apps) meets the contract for MXL me
 | NMOS-13 | met | §10.4. |
 | NMOS-14 | met | Default `false`, then no registry is searched and none is announced to. |
 | NMOS-15 | met | Registry gone and back empty: the node returns, `tests/integration/contract.py`. |
-| NMOS-16 | met | `NMOS_HOST_ADDRESS`, else the first IPv4 address that is not loopback or link-local, named in the log. `tests/integration/connections.py`. |
+| NMOS-16 | met | `NMOS_HOST_ADDRESS`, else all IPv4 addresses that are not loopback or link-local, the first one in `href`, named in the log. `tests/integration/connections.py`. |
 | NMOS-17 | met | See NMOS-16. `127.0.0.1` only when it is set, or with a warning when the host has no other address. |
 | NMOS-18 | not applicable | There are no public URLs. |
 | NMOS-19 | met | Also with `auto` in a PATCH, `tests/integration/contract.py`. |

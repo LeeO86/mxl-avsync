@@ -203,9 +203,9 @@ void validate(const Config& config)
 
 } // namespace
 
-std::string first_host_address(std::string* interface)
+std::vector<HostAddress> host_addresses()
 {
-    std::string found = "127.0.0.1";
+    std::vector<HostAddress> found;
     ifaddrs* list = nullptr;
     if (::getifaddrs(&list) != 0) {
         return found;
@@ -218,9 +218,7 @@ std::string first_host_address(std::string* interface)
         ::inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(item->ifa_addr)->sin_addr, text, sizeof(text));
         const std::string address = text;
         if (address.rfind("127.", 0) != 0 && address.rfind("169.254.", 0) != 0) {
-            found = address;
-            *interface = item->ifa_name;
-            break;
+            found.push_back({address, item->ifa_name});
         }
     }
     ::freeifaddrs(list);

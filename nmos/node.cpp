@@ -324,7 +324,10 @@ void NmosNode::start()
             settings[U("control_protocol_ws_port")] = -1;
             if (!config.nmos_host_address.empty()) {
                 settings[U("host_address")] = web::json::value::string(us(config.nmos_host_address));
-                settings[U("host_addresses")] = web::json::value::array({web::json::value::string(us(config.nmos_host_address))});
+                settings[U("host_addresses")] = web::json::value::array();
+                for (const auto& address : config.nmos_host_addresses) {
+                    web::json::push_back(settings[U("host_addresses")], web::json::value::string(us(address)));
+                }
             }
             if (!config.nmos_dns_sd) {
                 settings[U("pri")] = std::numeric_limits<int>::max();

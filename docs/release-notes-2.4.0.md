@@ -13,8 +13,8 @@ the measuring method. Full list in [CHANGELOG](../CHANGELOG.md).
   directory).
 - **The analyzer takes its connections up again after a restart**
   (`routes.json`). A receiver that was off stays off.
-- **Without `NMOS_HOST_ADDRESS` the node announces the first IPv4 address of
-  the host**, not `127.0.0.1`. The log names it.
+- **Without `NMOS_HOST_ADDRESS` the node announces all IPv4 addresses of the
+  host**, not `127.0.0.1`, as an empty value did before. The log names them.
 - **Exit code 78 where the function started before:** a true/false setting with
   any other text (`ture`, `2`, `"true "`), an unknown `LOG_LEVEL`, an
   `MXL_OUTPUT_DOMAIN_ID` that is not the id in the output directory, and

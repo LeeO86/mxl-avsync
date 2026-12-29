@@ -98,14 +98,17 @@ def main():
 
     print("NMOS_HOST_ADDRESS")
     check("a given address stays, no log line", not log("nmos_host_address"))
-    process = analyzer(NMOS_HOST_ADDRESS="")
-    wait_for("ready", lambda: http(f"{API}/readyz")[0] == 200)
-    told = log("nmos_host_address")
-    own = http(f"{NODE}/self")[1]
-    others = [a for line in subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split("\n") for a in line.split() if "." in a]
-    expected = told[0]["address"] in others if others else told[0]["address"] == "127.0.0.1"
-    check(f"not given: {told[0]['address']}, in the log", len(told) == 1 and expected and own["api"]["endpoints"][0]["host"] == told[0]["address"], (told, others, own["api"]))
-    stop(process)
+    others = [a for a in subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split() if "." in a and not a.startswith("169.254.")] or ["127.0.0.1"]
+    for given in ("", None):
+        process = analyzer(NMOS_HOST_ADDRESS=given)
+        wait_for("ready", lambda: http(f"{API}/readyz")[0] == 200)
+        told = log("nmos_host_address")[-1]["addresses"]
+        own = http(f"{NODE}/self")[1]
+        controls = json.dumps(http(f"{NODE}/devices")[1][0]["controls"])
+        announced = {item["host"] for item in own["api"]["endpoints"]}
+        check(f"{'not set' if given is None else 'empty'}: all of {told}, in the log", sorted(told) == sorted(others) and announced == set(told)
+              and f"//{told[0]}:" in own["href"] and all(f"//{a}:" in controls for a in told), (told, others, own, controls))
+        stop(process)
     generator.send_signal(signal.SIGTERM)
     generator.wait(20)
 

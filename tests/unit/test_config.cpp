@@ -177,10 +177,30 @@ TEST_CASE("routes.json")
     std::filesystem::remove(dir);
 }
 
-TEST_CASE("the first address of the host")
+TEST_CASE("a state file that is a directory, or the file of something else")
 {
-    std::string interface;
-    const std::string address = first_host_address(&interface);
-    CHECK((address == "127.0.0.1") == interface.empty());
-    CHECK(address.rfind("169.254.", 0) != 0);
+    const std::string dir = temporary_directory();
+    for (const char* name : {"/senders.json", "/routes.json"}) {
+        std::filesystem::create_directory(dir + name);
+    }
+    CHECK_FALSE(load_senders(dir));
+    CHECK(sender_enabled(SenderPort::video));
+    CHECK_FALSE(load_routes(dir));
+    CHECK(get_input_route(true) == NmosInputRoute{});
+    for (const char* name : {"/senders.json", "/routes.json"}) {
+        std::filesystem::remove(dir + name);
+    }
+    std::ofstream(dir + "/routes.json") << R"({"routes":[]})";
+    CHECK_FALSE(load_routes(dir));
+    std::filesystem::remove(dir + "/routes.json");
+    std::filesystem::remove(dir);
+}
+
+TEST_CASE("the addresses of the host")
+{
+    for (const auto& item : host_addresses()) {
+        CHECK(item.address.rfind("127.", 0) != 0);
+        CHECK(item.address.rfind("169.254.", 0) != 0);
+        CHECK_FALSE(item.interface.empty());
+    }
 }

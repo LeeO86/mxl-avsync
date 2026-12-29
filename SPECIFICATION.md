@@ -578,7 +578,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `NMOS_PORT` | 3332 (+3333 reserved) | restart |
 | `NMOS_SEED` | `<HOST_ID>-avsync` | restart |
 | `NMOS_LABEL` | empty (`HOST_ID`) | restart |
-| `NMOS_HOST_ADDRESS` (the address that NMOS announces) | the first IPv4 address of the host that is not loopback or link-local, in the order of the interfaces; the log names it (`nmos_host_address`). `127.0.0.1` with a warning when there is none | restart |
+| `NMOS_HOST_ADDRESS` (the address that NMOS announces) | not set or empty: all IPv4 addresses of the host that are not loopback or link-local, in the order of the interfaces, the first one where only one fits (`href`); the log names them (`nmos_host_address`). `127.0.0.1` with a warning when there is none | restart |
 | `NMOS_TAGS` (JSON object: tag name to list of strings, added to node and device) | `{}` | restart |
 | `WEB_ENABLE` | `true` | restart |
 | `WEB_PORT` | 8180 | restart |

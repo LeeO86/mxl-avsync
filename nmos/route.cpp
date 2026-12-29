@@ -29,9 +29,15 @@ nlohmann::json read_state(const std::string& path)
     if (!std::filesystem::exists(path, ec) && !ec) {
         return nlohmann::json::object();
     }
-    std::ifstream in(path);
-    const auto doc = parse_json(std::string(std::istreambuf_iterator<char>(in), {}), false);
-    return doc.is_object() ? doc : nlohmann::json(nlohmann::json::value_t::discarded);
+    try {
+        std::ifstream in(path);
+        const auto doc = parse_json(std::string(std::istreambuf_iterator<char>(in), {}), false);
+        if (doc.is_object()) {
+            return doc;
+        }
+    } catch (const std::exception&) { // a read error, for example a directory
+    }
+    return nlohmann::json(nlohmann::json::value_t::discarded);
 }
 
 } // namespace
@@ -90,7 +96,8 @@ bool save_senders(const std::string& state_dir)
 bool load_routes(const std::string& state_dir)
 {
     const auto doc = read_state(state_dir + "/routes.json");
-    bool ok = !doc.is_discarded();
+    // Without any known name it is the file of something else.
+    bool ok = doc.is_object() && (doc.empty() || doc.contains("video") || doc.contains("audio"));
     for (const bool video : {true, false}) {
         NmosInputRoute route;
         const auto it = doc.is_object() ? doc.find(video ? "video" : "audio") : doc.end();

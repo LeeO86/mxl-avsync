@@ -77,7 +77,8 @@ struct Config {
     int nmos_port = 3332;
     std::string nmos_seed;
     std::string nmos_label;
-    std::string nmos_host_address; // empty: not set, see first_host_address()
+    std::string nmos_host_address; // empty: not set, see host_addresses()
+    std::vector<std::string> nmos_host_addresses; // all that NMOS announces, the first one is nmos_host_address
     nlohmann::json nmos_tags = nlohmann::json::object();
     bool web_enable = true;
     int web_port = 8180;
@@ -94,9 +95,13 @@ struct Config {
 };
 
 // Throws std::runtime_error on invalid configuration. Precedence: environment, file, defaults.
-// The first IPv4 address of the host that others can reach (not loopback, not link-local), and its interface.
-// 127.0.0.1 and no interface when there is none.
-std::string first_host_address(std::string* interface);
+struct HostAddress {
+    std::string address;
+    std::string interface;
+};
+
+// The IPv4 addresses of the host that others can reach (not loopback, not link-local), in the order of the interfaces.
+std::vector<HostAddress> host_addresses();
 Config load_config(const std::map<std::string, std::string>& extra = {});
 nlohmann::json config_settings(const Config& config);
 void apply_settings(Config& config, const nlohmann::json& flat, std::vector<std::string>* skipped_env);
