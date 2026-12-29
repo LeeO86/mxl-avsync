@@ -95,7 +95,7 @@ jobs:
             org.opencontainers.image.description=AV sync measurement for MXL
             org.opencontainers.image.source=https://github.com/LeeO86/mxl-avsync
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=MIT AND GPL-2.0-or-later
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
 
       - id: build

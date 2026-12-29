@@ -11,7 +11,10 @@ This product includes:
 - DejaVu Sans 2.37, third_party/dejavu/ (Bitstream Vera licence, see third_party/dejavu/LICENSE)
 - zxing-cpp 2.3.0 (Apache-2.0), https://github.com/zxing-cpp/zxing-cpp, fetched at configure time, readers only
 - Vue 3 (MIT), https://vuejs.org/
-- FFmpeg (LGPL), dynamically linked, used for file mux and demux only
+- FFmpeg, dynamically linked, used for file mux and demux only: LGPL as such, GPL-2.0-or-later as Ubuntu builds
+  it (with x264), and so in the container image
 
 The live build is intended to link libmxl (Apache-2.0) at dmf-mxl/mxl release/v1.1
 commit 218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7. This tree's default binary does not link it.
+
+Everything in the container image, with versions and licences: THIRD_PARTY_LICENSES.md

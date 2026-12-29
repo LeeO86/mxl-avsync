@@ -71,7 +71,7 @@ AVSYNC_ROLE=generator AVSYNC_STATE_DIR=/tmp/avsync ./build/mxl-avsync serve
 
 ## Licence
 
-MIT (`LICENSE`).
+The source code is MIT (`LICENSE`). The container image also has FFmpeg from Ubuntu, which is built with x264 (GPL-2.0-or-later), and other software: `THIRD_PARTY_LICENSES.md`, in the image with the licence texts under `/usr/share/doc/mxl-avsync/`. `docker/third-party.sh` writes that list during the image build; after a change of a component copy the new one from the image into the repository.
 
 ## Ready-to-play test clips
 
