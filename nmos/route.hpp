@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 
 namespace avsync {
@@ -13,5 +14,17 @@ struct NmosInputRoute {
 
 void set_input_route(bool video, NmosInputRoute route);
 NmosInputRoute get_input_route(bool video);
+
+// IS-05 master_enable of the senders. All are on until a controller switches one off.
+enum class SenderPort { video, audio, result };
+constexpr std::array<const char*, 3> kSenderPorts{"video", "audio", "result"};
+
+bool sender_enabled(SenderPort port);
+// True when this is a change.
+bool set_sender_enabled(SenderPort port, bool enable);
+
+// senders.json in the state directory. load: false when there is a file that cannot be used (then all are on).
+bool load_senders(const std::string& state_dir);
+bool save_senders(const std::string& state_dir);
 
 } // namespace avsync

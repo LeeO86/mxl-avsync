@@ -114,11 +114,10 @@ echo "live.sh work $WORK"
 STALE="$WORK/stale-gen"
 mkdir -p "$STALE"
 OLD_ID=11111111-1111-4111-8111-111111111111
-NEW_ID=22222222-2222-4222-8222-222222222222
 printf '%s\n' "{\"id\":\"$OLD_ID\",\"label\":\"leftover\",\"description\":\"leftover\",\"tags\":{}}" > "$STALE/domain_def.json"
 SPORT=18484
 AVSYNC_ROLE=generator AVSYNC_EVENT_RATE=2 AVSYNC_STATE_DIR="$WORK/stale-state" NMOS_ENABLE=false \
-  MXL_DOMAIN_SCAN_PATH="$WORK" MXL_OUTPUT_DOMAIN_DIR="$STALE" MXL_OUTPUT_DOMAIN_ID="$NEW_ID" \
+  MXL_DOMAIN_SCAN_PATH="$WORK" MXL_OUTPUT_DOMAIN_DIR="$STALE" \
   MXL_CLEANUP_ON_EXIT=true WEB_PORT="$SPORT" \
   "$BIN" serve >"$WORK/stale.log" 2>&1 &
 STALE_PID=$!

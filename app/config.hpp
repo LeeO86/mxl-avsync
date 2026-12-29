@@ -4,10 +4,16 @@
 
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace avsync {
+
+// A wrong setting, found after the settings were read: exit code 78 as for load_config().
+struct ConfigError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct Config {
     std::string role;
@@ -59,6 +65,7 @@ struct Config {
     std::string mxl_domain_scan = "/Volumes/mxl";
     std::string mxl_output_domain_dir;
     std::string mxl_output_domain_id;
+    bool mxl_output_domain_id_given = false; // set by MXL_OUTPUT_DOMAIN_ID, not made from the seed
     int64_t mxl_history_ns = 200000000;
     bool mxl_cleanup_on_exit = false;
     bool nmos_enable = true;

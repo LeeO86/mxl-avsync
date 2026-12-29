@@ -12,6 +12,8 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <cmath>
 #include <cstdio>
@@ -95,7 +97,7 @@ void calibration_audio(Rate pace, uint64_t first, float* mono, size_t count, dou
     }
 }
 
-// create makes the flow writers. An ending process with the same settings may delete the domain just now, hence the lock.
+// create makes the flow writer. An ending process with the same settings may delete the domain just now, hence the lock.
 template <typename Create>
 bool make_output_flows(Domain& domain, const Config& config, std::string* error, Create create)
 {
@@ -126,6 +128,92 @@ bool wait_a_second(const std::atomic<bool>& stop)
     return !stop.load();
 }
 
+// The flow of one sender, in an MXL instance of its own. The writer thread holds mu for one commit. Making
+// and removing a large flow takes several frames, so another thread does that, and holds mu only for the swap.
+class OutputFlow {
+public:
+    using Create = std::function<bool(Domain&, std::string* error)>;
+    OutputFlow(OutputSender sender, Create create) : sender_(sender), create_(std::move(create)) {}
+
+    // Runs commit on the open flow. Nothing when the flow is off, or on but not made yet.
+    template <typename Commit>
+    std::optional<bool> write(Commit commit)
+    {
+        std::lock_guard lock(mu_);
+        if (!domain_) {
+            return std::nullopt;
+        }
+        return commit(*domain_);
+    }
+
+    // Makes or removes the flow to match the sender. One thread at a time. False when it could not be made.
+    bool follow(const Config& config, const LiveCallbacks& callbacks, std::string* error)
+    {
+        const bool enabled = !callbacks.sender_enabled || callbacks.sender_enabled(sender_);
+        if (enabled == (domain_ != nullptr)) {
+            return true;
+        }
+        std::unique_ptr<Domain> next;
+        if (enabled) {
+            next = std::make_unique<Domain>();
+            if (!make_output_flows(*next, config, error, [&] { return create_(*next, error); })) {
+                callbacks.set_output(sender_, false, *error);
+                return false;
+            }
+        }
+        {
+            std::lock_guard lock(mu_);
+            domain_.swap(next);
+        }
+        next.reset(); // removes the old flow from the disk
+        callbacks.set_output(sender_, enabled, "");
+        return true;
+    }
+
+    void close()
+    {
+        std::lock_guard lock(mu_);
+        domain_.reset();
+    }
+
+private:
+    const OutputSender sender_;
+    const Create create_;
+    std::mutex mu_;
+    std::unique_ptr<Domain> domain_;
+};
+
+// At the start: removes flows that a killed process left (also those of a sender that is off now) and makes the others.
+bool start_flows(const Config& config, const LiveCallbacks& callbacks, std::initializer_list<OutputFlow*> flows, std::string* error)
+{
+    Domain domain;
+    bool ok = make_output_flows(domain, config, error, [] { return true; });
+    for (auto* flow : flows) {
+        ok = ok && flow->follow(config, callbacks, error);
+    }
+    if (!ok) {
+        for (auto* flow : flows) {
+            flow->close();
+        }
+    }
+    return ok;
+}
+
+// Until stop: a flow that cannot be made is tried again once per second.
+void follow_senders(const std::atomic<bool>& stop, const Config& config, const LiveCallbacks& callbacks, std::vector<OutputFlow*> flows)
+{
+    std::vector<uint64_t> next_try(flows.size(), 0);
+    while (!stop.load()) {
+        for (size_t i = 0; i < flows.size(); ++i) {
+            std::string error;
+            if (tai_now() >= next_try[i] && !flows[i]->follow(config, callbacks, &error)) {
+                next_try[i] = tai_now() + 1000000000ULL;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
 void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
 {
     Config config = callbacks.copy_config();
@@ -140,16 +228,18 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     const std::string video_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/video/" + format->token);
     const std::string audio_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/audio/" + std::to_string(config.audio_channels));
     const std::string description = "TEST SIGNAL — AV sync, " + std::to_string(config.event_rate) + "/s";
-    Rate pace = format->grain_rate();
-    int grain_rows = format->grain_height();
+    const Rate pace = format->grain_rate();
+    const int grain_rows = format->grain_height();
     size_t max_write = 0;
     std::string error;
-    Domain domain;
-    while (!make_output_flows(domain, config, &error, [&] { // tried again after every failure
-        return domain.create_video_writer(video_id, video_flow_json(video_id, "AVSync Test Video", description, *format), &pace, &grain_rows, &error)
-            && domain.create_audio_writer(audio_id, audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels), &max_write, &error);
-    })) {
-        domain.close();
+    OutputFlow video_out(OutputSender::video, [&, definition = video_flow_json(video_id, "AVSync Test Video", description, *format)](Domain& domain, std::string* why) {
+        return domain.create_video_writer(video_id, definition, nullptr, nullptr, why);
+    });
+    OutputFlow audio_out(OutputSender::audio, [&, definition = audio_flow_json(audio_id, "AVSync Test Audio", config.audio_channels)](Domain& domain, std::string* why) {
+        return domain.create_audio_writer(audio_id, definition, &max_write, why);
+    });
+    const Config start_config = config;
+    while (!start_flows(start_config, callbacks, {&video_out, &audio_out}, &error)) { // tried again after every failure
         MediaStatus status;
         status.state = "waiting";
         status.detail = error;
@@ -162,10 +252,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
             wait_a_second(stop);
         }
     }
-    if (format->interlaced && pace.num == format->frame.num && pace.den == format->frame.den) {
-        pace = format->grain_rate();
-    }
-    grain_rows = format->grain_height();
+    std::thread sender_thread([&] { follow_senders(stop, start_config, callbacks, {&video_out, &audio_out}); });
     MediaStatus status;
     status.ready = true;
     status.state = "running";
@@ -209,6 +296,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         int writer_rate = audio_config.event_rate;
         std::string writer_profile = audio_config.audio_timecode;
         while (!stop.load() && !audio_stop.load()) {
+            callbacks.beat(MediaThread::audio);
             audio_config = callbacks.copy_config();
             audio_config.audio_channels = config.audio_channels; // fixed: the flow has this many
             if (writer_rate != audio_config.event_rate || writer_profile != audio_config.audio_timecode) {
@@ -258,7 +346,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
                     commit_at = due;
                 }
             }
-            if (target > audio_written && max_write > 0) {
+            if (target > audio_written) {
                 const int frames = static_cast<int>(std::min<uint64_t>(target - audio_written, 48000));
                 samples.assign(static_cast<size_t>(frames * audio_config.audio_channels), 0.f);
                 if (!halted && audio_config.audio_enable && audio_config.pattern == "calibration") {
@@ -291,7 +379,12 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
                 if (commit_onset && tai_now() < commit_at) {
                     sleep_until_tai(commit_at);
                 }
-                if (domain.write_samples(audio_written + static_cast<uint64_t>(frames), samples.data(), frames, audio_config.audio_channels, max_write)) {
+                const auto wrote = audio_out.write([&](Domain& domain) {
+                    return domain.write_samples(audio_written + static_cast<uint64_t>(frames), samples.data(), frames, audio_config.audio_channels, max_write);
+                });
+                if (!wrote) {
+                    audio_written += static_cast<uint64_t>(frames); // the sender is off
+                } else if (*wrote) {
                     if (commit_onset && onset && *onset >= audio_written && *onset < audio_written + static_cast<uint64_t>(frames) && callbacks.audio_onset_commit) {
                         callbacks.audio_onset_commit((static_cast<double>(tai_now()) - static_cast<double>(onset_ns)) / 1e6);
                     }
@@ -322,6 +415,7 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     // until the next render would start more than four grains after its own timestamp; only then the
     // writer skips ahead to the first grain whose commit time is still ahead, and counts the skipped ones.
     while (!stop.load()) {
+        callbacks.beat(MediaThread::video);
         config = callbacks.copy_config();
         if (writer_rate != config.event_rate || writer_profile != config.audio_timecode) {
             writer_rate = config.event_rate; writer_profile = config.audio_timecode;
@@ -398,20 +492,26 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         if (stop.load()) {
             break;
         }
-        if (halted) {
-            domain.write_silence_grain(index);
-        } else {
-            const bool wrote = domain.write_grain(index, packed->size(), [&](uint8_t* dst, size_t size) {
+        const auto wrote = video_out.write([&](Domain& domain) {
+            return halted ? domain.write_silence_grain(index) : domain.write_grain(index, packed->size(), [&](uint8_t* dst, size_t size) {
                 std::memcpy(dst, packed->data(), std::min(size, packed->size()));
             });
-            if (wrote) {
-                callbacks.count_video_grain();
+        });
+        if (!halted) {
+            if (wrote.value_or(true)) { // the preview goes on while the sender is off
                 note_preview_v210("generated", packed->data(), format->width, grain_rows);
+            }
+            if (wrote.value_or(false)) {
+                callbacks.count_video_grain();
                 const Period period = plan_period(*format, config.event_rate);
                 if (index % static_cast<uint64_t>(std::max(1, period.grains)) == 0) {
                     callbacks.count_generator_event();
                 }
             }
+        }
+        last_video_index = index;
+        if (!wrote) {
+            continue;
         }
         const uint64_t committed = tai_now();
         if (committed > stamp) {
@@ -420,13 +520,12 @@ void run_generator(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         if (callbacks.video_commit) {
             callbacks.video_commit((static_cast<double>(committed) - static_cast<double>(stamp)) / 1e6);
         }
-        last_video_index = index;
     }
     audio_stop.store(true);
     if (audio_thread.joinable()) {
         audio_thread.join();
     }
-    domain.close();
+    sender_thread.join();
 }
 
 struct ResultCaption {
@@ -476,13 +575,12 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
         return;
     }
     const std::string flow_id = uuid_v5("mxl-avsync/" + config.seed() + "/flow/result/" + config.result_format);
-    Rate pace = format.frame;
+    const Rate pace = format.frame;
     std::string error;
-    Domain domain;
-    while (!make_output_flows(domain, config, &error, [&] { // tried again as in run_generator
-        return domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), &pace, &error);
-    })) {
-        domain.close();
+    OutputFlow out(OutputSender::result, [&](Domain& domain, std::string* why) {
+        return domain.create_result_writer(flow_id, video_flow_json(flow_id, "AVSync Result Video", "AV sync result", format, "AVSync Result:Video"), nullptr, why);
+    });
+    while (!start_flows(config, callbacks, {&out}, &error)) { // tried again as in run_generator
         if (!wait_a_second(stop)) {
             return;
         }
@@ -490,11 +588,13 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
     if (callbacks.set_result) {
         callbacks.set_result(flow_id, config.mxl_output_domain_dir);
     }
+    std::thread sender_thread([&] { follow_senders(stop, config, callbacks, {&out}); });
     Yuv422p10 picture;
     picture.resize(format.width, format.height);
     std::vector<uint8_t> packed(v210_line_bytes(format.width) * static_cast<size_t>(format.height));
     auto last_draw = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     while (!stop.load()) {
+        callbacks.beat(MediaThread::result);
         if (callbacks.stopped && callbacks.stopped()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
@@ -541,17 +641,20 @@ void run_result_writer(std::atomic<bool>& stop, LiveCallbacks& callbacks, Result
             pack_v210(picture.y.data(), picture.cb.data(), picture.cr.data(), format.width, format.height, format.width, packed.data());
             last_draw = now;
         }
-        if (domain.write_result_grain(index, packed.size(), [&](uint8_t* dst, size_t size) {
+        const auto wrote = out.write([&](Domain& domain) {
+            return domain.write_result_grain(index, packed.size(), [&](uint8_t* dst, size_t size) {
                 std::memcpy(dst, packed.data(), std::min(size, packed.size()));
-            })) {
-            if (callbacks.count_video_grain) {
-                callbacks.count_video_grain();
-            }
+            });
+        });
+        if (wrote.value_or(false) && callbacks.count_video_grain) {
+            callbacks.count_video_grain();
+        }
+        if (wrote.value_or(true)) { // the preview goes on while the sender is off
             note_preview_v210("generated", packed.data(), format.width, format.height);
         }
         sleep_until_tai(time_of_index(pace, index + 1));
     }
-    domain.close();
+    sender_thread.join();
 }
 
 bool acceptable_video(const FlowDesc& flow)
@@ -691,6 +794,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     bool have_cursor = false;
     uint64_t cursor = 0;
     uint64_t audio_cursor = 0;
+    bool audio_follows = false; // read without a break since the readers were opened
     uint64_t stall_head = 0;
     uint64_t stall_since = 0;
     bool quiet_stall = false;
@@ -757,6 +861,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         video_domain.close();
         audio_domain.close();
         have_cursor = false;
+        audio_follows = false;
         stall_since = 0;
         audio_stall_since = 0;
     };
@@ -797,6 +902,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
     };
 
     while (!stop.load()) {
+        callbacks.beat(MediaThread::analyzer);
         const Config config = callbacks.copy_config();
         if (callbacks.input_route) {
             const auto video_route = callbacks.input_route(true);
@@ -1177,7 +1283,9 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
         // Stay inside the flow history (200 ms is 9600 samples). Older samples are already gone.
         const uint64_t keep_back = 8000;
         if (audio_cursor == 0 || audio_head > audio_cursor + keep_back || audio_cursor > audio_head + keep_back) {
-            audio_cursor = audio_head > keep_back ? audio_head - keep_back : 0;
+            const uint64_t next = audio_head > keep_back ? audio_head - keep_back : 0;
+            if (audio_follows && next > audio_cursor && callbacks.count_input_missing) callbacks.count_input_missing(next - audio_cursor);
+            audio_cursor = next;
             audio_window.clear();
             window_origin = audio_cursor;
         }
@@ -1253,6 +1361,7 @@ void run_analyzer(std::atomic<bool>& stop, LiveCallbacks& callbacks)
                     pairer->observe_audio(heard_hit);
                 }
                 audio_cursor += static_cast<uint64_t>(frames);
+                audio_follows = true;
                 while (heard_timecodes.size() > 128) heard_timecodes.erase(heard_timecodes.begin());
                 if (heard.size() > 128) {
                     heard.erase(heard.begin());

@@ -9,6 +9,17 @@ namespace avsync {
 // RFC 4122 UUID version 5 (SHA-1), URL namespace 6ba7b811-9dad-11d1-80b4-00c04fd430c8.
 std::string uuid_v5(std::string_view name);
 std::string uuid_v5(std::string_view namespace_uuid, std::string_view name);
+// UUIDs are compared in lower case: the same id may be written in capitals.
+inline std::string lower_case(std::string text)
+{
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return text;
+}
+
 std::string websocket_accept(std::string_view client_key);
 
 } // namespace avsync

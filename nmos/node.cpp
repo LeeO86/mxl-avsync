@@ -3,13 +3,16 @@
 #include "avsync/avsync.hpp"
 #include "ids.hpp"
 #include "route.hpp"
+#include "uuid.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <fstream>
+#include <iostream>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -147,10 +150,10 @@ void apply_route(const nmos::resource& connection, const std::string& receiver_i
     if (active.has_field(U("transport_params")) && active.at(U("transport_params")).is_array() && active.at(U("transport_params")).size() > 0) {
         const auto& params = active.at(U("transport_params")).at(0);
         if (params.has_field(U("mxl_domain_id")) && params.at(U("mxl_domain_id")).is_string()) {
-            next.domain_id = su(params.at(U("mxl_domain_id")).as_string());
+            next.domain_id = lower_case(su(params.at(U("mxl_domain_id")).as_string()));
         }
         if (params.has_field(U("mxl_flow_id")) && params.at(U("mxl_flow_id")).is_string()) {
-            next.flow_id = su(params.at(U("mxl_flow_id")).as_string());
+            next.flow_id = lower_case(su(params.at(U("mxl_flow_id")).as_string()));
         }
     }
     if ((!next.domain_id.empty() && !uuid_ok(next.domain_id)) || (!next.flow_id.empty() && !uuid_ok(next.flow_id))) {
@@ -183,6 +186,65 @@ struct NmosNode::Impl {
     std::string error;
 #if defined(AVSYNC_WITH_NMOS)
     std::thread thread;
+    std::mutex client_mu;
+    std::map<std::string, std::string> clients; // per own sender: who asked for its next activation
+
+    std::string sender_id(size_t port) const
+    {
+        const std::string* all[] = {&ids.video_sender, &ids.audio_sender, &ids.result_sender};
+        return *all[port];
+    }
+
+    // The client of a request that can change a sender. A scheduled activation keeps the client that made it.
+    void note_client(const web::http::http_request& request, nmos::node_model& model)
+    {
+        const auto path = su(request.request_uri().path());
+        const bool bulk = request.method() == web::http::methods::POST && path.find("/bulk/senders") != std::string::npos;
+        if (!bulk && request.method() != web::http::methods::PATCH) {
+            return;
+        }
+        for (size_t port = 0; port < kSenderPorts.size(); ++port) {
+            const auto id = sender_id(port);
+            if (!bulk && path.find(id) == std::string::npos) {
+                continue;
+            }
+            bool scheduled = false;
+            {
+                auto lock = model.read_lock();
+                const auto found = nmos::find_resource(model.connection_resources, us(id));
+                if (found == model.connection_resources.end()) {
+                    continue;
+                }
+                const auto& mode = found->data.at(U("staged")).at(U("activation")).at(U("mode"));
+                scheduled = mode.is_string() && su(mode.as_string()).rfind("activate_scheduled", 0) == 0;
+            }
+            if (!scheduled) {
+                std::lock_guard lock(client_mu);
+                clients[id] = su(request.remote_address());
+            }
+        }
+    }
+
+    void sender_activated(const nmos::resource& connection)
+    {
+        const auto id = su(connection.id);
+        for (size_t port = 0; port < kSenderPorts.size(); ++port) {
+            const bool enable = connection.data.at(U("active")).at(U("master_enable")).as_bool();
+            if (id != sender_id(port) || !set_sender_enabled(static_cast<SenderPort>(port), enable)) {
+                continue;
+            }
+            std::string client;
+            {
+                std::lock_guard lock(client_mu);
+                client = clients[id];
+            }
+            std::cerr << nlohmann::json{{"level", "info"}, {"event", enable ? "sender_enabled" : "sender_disabled"},
+                {"sender", kSenderPorts[port]}, {"client", client}}.dump() << std::endl;
+            if (!save_senders(config.state_dir)) {
+                std::cerr << nlohmann::json{{"level", "error"}, {"event", "sender_state_not_saved"}, {"path", config.state_dir + "/senders.json"}}.dump() << std::endl;
+            }
+        }
+    }
 #endif
 
     explicit Impl(Config cfg)
@@ -278,6 +340,14 @@ void NmosNode::start()
                         return;
                     }
                     auto& leg = params.at(0);
+                    // A sender has one domain and one flow: null means these, like "auto" (BCP-007-03).
+                    if (connection.type == nmos::types::sender) {
+                        for (const auto* key : {U("mxl_domain_id"), U("mxl_flow_id")}) {
+                            if (leg.at(key).is_null()) {
+                                leg[key] = web::json::value::string(U("auto"));
+                            }
+                        }
+                    }
                     const auto& ids = impl_->ids;
                     const auto id = su(connection.id);
                     const std::string flow = id == ids.video_sender ? ids.video_flow : id == ids.audio_sender ? ids.audio_flow : id == ids.result_sender ? ids.result_flow : "";
@@ -286,8 +356,17 @@ void NmosNode::start()
                     nmos::details::resolve_auto(leg, U("mxl_flow_id"), [&] { return flow.empty() ? web::json::value::null() : web::json::value::string(us(flow)); });
                 })
                 .on_set_transportfile([](const nmos::resource&, const nmos::resource&, web::json::value& transport_file) { transport_file = web::json::value::null(); })
+                // Not an authorization, everything is allowed: the only hook that sees the client of a request.
+                .on_validate_authorization([this, &node_model](const nmos::experimental::scope&) -> web::http::experimental::listener::route_handler {
+                    return [this, &node_model](web::http::http_request request, web::http::http_response, const utility::string_t&,
+                               const web::http::experimental::listener::route_parameters&) {
+                        impl_->note_client(request, node_model);
+                        return pplx::task_from_result(true);
+                    };
+                })
                 .on_connection_activated([this](const nmos::resource&, const nmos::resource& connection) {
                     impl_->activations.fetch_add(1);
+                    impl_->sender_activated(connection);
                     apply_route(connection, impl_->ids.video_receiver, impl_->ids);
                     apply_route(connection, impl_->ids.audio_receiver, impl_->ids);
                 });
@@ -360,13 +439,14 @@ void NmosNode::start()
                         nmos::insert_resource(node_model.node_resources, std::move(flow));
                         auto sender = nmos::make_sender(us(sender_id), us(flow_id), nmos::transports::mxl, us(ids.device), {}, bindings, node_model.settings);
                         sender.data[U("label")] = value::string(us(label));
-                        sender.data[U("subscription")][U("active")] = value::boolean(true);
+                        const bool enabled = sender_enabled(generator ? SenderPort::video : SenderPort::result);
+                        sender.data[U("subscription")][U("active")] = value::boolean(enabled);
                         tag_group(sender, group, "Video");
                         tag_test(sender);
                         nmos::insert_resource(node_model.node_resources, std::move(sender));
                         auto connection = nmos::make_connection_mxl_sender(us(sender_id), domain, us(flow_id));
                         for (const auto* key : {U("active"), U("staged")}) {
-                            connection.data[key][U("master_enable")] = value::boolean(true);
+                            connection.data[key][U("master_enable")] = value::boolean(enabled);
                             connection.data[key][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                             connection.data[key][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(flow_id));
                         }
@@ -402,13 +482,14 @@ void NmosNode::start()
                         nmos::insert_resource(node_model.node_resources, std::move(flow));
                         auto sender = nmos::make_sender(us(ids.audio_sender), us(ids.audio_flow), nmos::transports::mxl, us(ids.device), {}, bindings, node_model.settings);
                         sender.data[U("label")] = value::string(U("AVSync Test Audio"));
-                        sender.data[U("subscription")][U("active")] = value::boolean(true);
+                        const bool enabled = sender_enabled(SenderPort::audio);
+                        sender.data[U("subscription")][U("active")] = value::boolean(enabled);
                         tag_group(sender, "AVSync Test", "Audio");
                         tag_test(sender);
                         nmos::insert_resource(node_model.node_resources, std::move(sender));
                         auto connection = nmos::make_connection_mxl_sender(us(ids.audio_sender), domain, us(ids.audio_flow));
                         for (const auto* key : {U("active"), U("staged")}) {
-                            connection.data[key][U("master_enable")] = value::boolean(true);
+                            connection.data[key][U("master_enable")] = value::boolean(enabled);
                             connection.data[key][U("transport_params")][0][U("mxl_domain_id")] = value::string(domain);
                             connection.data[key][U("transport_params")][0][U("mxl_flow_id")] = value::string(us(ids.audio_flow));
                         }

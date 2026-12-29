@@ -343,6 +343,7 @@ See §11: the chirps are audible test tones and are muted by one control.
 - Senders, flows and the device carry the tag `urn:x-mxl:tag:test-signal/v1.0` = `["mxl-avsync"]` (`TODO_` confirm the tag namespace with the platform). The generator's video and audio flows also carry `urn:x-mxl:tag:avsync-emit-offset-ms/v1.0` = `["-20"]` / `["-25"]` with the defaults (§3.3). Video flow `description`: `TEST SIGNAL — AV sync, <rate>/s, offset <n> ms`. Sender and receiver `interface_bindings` name the host interface. Node `hostname` is `HOST_ID` with any domain suffix removed.
 - Flows are written in the generator's own output domain (G2). History `MXL_HISTORY_DURATION_NS` (default 200 ms).
 - A change of format, channel count or rate mints new flow ids (flow token, as mxl-scopes); the senders follow.
+- IS-05 `master_enable: false` on a sender (both roles) stops the writing and removes the flow; IS-04 `subscription.active` is then `false`. `true` makes the flow again with the same id. The state is per sender in `<AVSYNC_STATE_DIR>/senders.json` and is kept over a stop and start of the test signal, a restart and a change of the format; without that file, and with `NMOS_ENABLE=false`, every sender is on. A scheduled activation that is still waiting is not kept over a restart. Each flow has an MXL instance of its own, and another thread than the writer makes and removes it, so a switch does not hold up the other flows (`docs/performance.md`). `null` for `mxl_domain_id` or `mxl_flow_id` means `auto`; an id that `/constraints` does not list is refused with 400 and changes nothing.
 
 ### 7.2 Analyzer — NMOS and flows
 
@@ -507,7 +508,7 @@ mxl-avsync analyze rec.mov
 
 ## 10. Configuration
 
-Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable names, string values) > defaults. Invalid configuration exits 78. The service only reads the file; nothing writes it, and API/UI changes are runtime state that a restart does not keep (the uploaded source picture is the exception: it is stored in `AVSYNC_STATE_DIR`). "Live" keys apply without a restart, including a key that was set in the environment at start: `PATCH /api/v1/generator` and `PUT /api/v1/config` change it and the next events use the new value. Import still skips env-set keys and lists them. "Flow" keys change the output flow ids; like the "restart" keys they apply at the next start and are reported as `restart_required`. The CLI takes the same keys as `--` options.
+Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable names, string values) > defaults. Invalid configuration exits 78. An empty value means: not set. A true/false setting takes `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` in any case; anything else is invalid. The service only reads the file; nothing writes it, and API/UI changes are runtime state that a restart does not keep (the uploaded source picture is the exception: it is stored in `AVSYNC_STATE_DIR`). "Live" keys apply without a restart, including a key that was set in the environment at start: `PATCH /api/v1/generator` and `PUT /api/v1/config` change it and the next events use the new value. Import still skips env-set keys and lists them. "Flow" keys change the output flow ids; like the "restart" keys they apply at the next start and are reported as `restart_required`. The CLI takes the same keys as `--` options.
 
 ### 10.1 Both roles
 
@@ -518,7 +519,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `AVSYNC_AUDIO_TIMECODE` | 1200 | live | `1200`, `600`, or `legacy`; timecode has fixed 30-ms / 700–2500-Hz prefix, onset reference and one white pulse/event |
 | `AVSYNC_CHIRP_MS` | 30 | flow / live | 10–100 |
 | `AVSYNC_CHIRP_LOW_HZ`, `AVSYNC_CHIRP_HIGH_HZ` | 700, 2500 | flow / live | band, 100–20000, low < high |
-| `AVSYNC_STATE_DIR` | `/config` | restart | `config.json`, `routes.json`, `events/` |
+| `AVSYNC_STATE_DIR` | `/config` | restart | `config.json`, `senders.json`, `routes.json`, `events/`, the source picture. Second name `STATE_DIR`; both with different values: exit 78 |
 | `AVSYNC_CONFIG_FILE` | empty | restart | empty uses `<AVSYNC_STATE_DIR>/config.json` |
 
 ### 10.2 Generator
@@ -567,7 +568,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `HOST_ID` | hostname | restart |
 | `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | restart |
 | `MXL_OUTPUT_DOMAIN_DIR` | `/Volumes/mxl/avsync-<seed-short>` | restart |
-| `MXL_OUTPUT_DOMAIN_ID` | UUIDv5 of the seed | restart |
+| `MXL_OUTPUT_DOMAIN_ID` (when it is set and `MXL_OUTPUT_DOMAIN_DIR` already has another id: exit 78, nothing is written; capitals do not matter) | UUIDv5 of the seed | restart |
 | `MXL_HISTORY_DURATION_NS` | 200000000 | restart (new domain only) |
 | `MXL_CLEANUP_ON_EXIT` (remove the own output domain at a clean end; never a directory with another id, with another domain below or with a flow that another process writes, and not after a failed start) | `false` | restart |
 | `NMOS_ENABLE` | `true` | restart |
@@ -582,7 +583,7 @@ Precedence: environment > `AVSYNC_CONFIG_FILE` (flat JSON, keys are the variable
 | `WEB_ENABLE` | `true` | restart |
 | `WEB_PORT` | 8180 | restart |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` | restart |
-| `LOG_LEVEL` | `info` | live |
+| `LOG_LEVEL` (`trace`, `debug`, `info`, `warn`, `error`) | `info` | live |
 | `LOG_FORMAT` | `json` | restart |
 | `SHUTDOWN_TIMEOUT_S` | 10 | restart |
 
@@ -754,7 +755,7 @@ The ST 2110 hour run is not code here. It goes through `mxl-st2110-gateway`: avs
 | Tests | doctest (vendored); shell integration tests | as the siblings |
 | Phone | Expo with native modules (decided, §18), final check in M-P0 | §12.2 |
 
-Licences: MIT (this repo, decided), Apache-2.0 (zxing-cpp), BSD-3 (pocketfft), Zlib (Blend2D), LGPL (FFmpeg, dynamically linked), MIT (Nayuki, nlohmann). Checked again at 1.0 in `NOTICE`.
+Licences: MIT (this repo, decided), Apache-2.0 (zxing-cpp), BSD-3 (pocketfft), Zlib (Blend2D), LGPL (FFmpeg, dynamically linked; as Ubuntu builds it, and so in the image, GPL-2.0-or-later), MIT (Nayuki, nlohmann). Checked again at 1.0 in `NOTICE`; everything in the image is in `THIRD_PARTY_LICENSES.md`.
 
 ### 15.2 Pins
 
@@ -800,7 +801,7 @@ Family look: header with label, role, state and registration pills, version; tab
 | Method | Path | Role | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/v1/info` | both | version, core version, MXL revision, role, label |
-| GET | `/api/v1/status` (also `/statusz`) | both | readers or writers, NMOS summary; analyzer: `signal`, the source the picture QR names (`source_id`, `test_id`, `name`, `live`, `rate`, `format`, `estimated_source`, `sender_calibration` {`method`, and when calibrated `offset_ms`, `uncertainty_ms`, `date`}; analysers subtract it), null without a QR |
+| GET | `/api/v1/status` (also `/statusz`) | both | readers or writers, NMOS summary, `senders` (per sender `enabled` as IS-05 says, `writing`, `detail`: `off by NMOS` or why the flow could not be made); analyzer: `signal`, the source the picture QR names (`source_id`, `test_id`, `name`, `live`, `rate`, `format`, `estimated_source`, `sender_calibration` {`method`, and when calibrated `offset_ms`, `uncertainty_ms`, `date`}; analysers subtract it), null without a QR |
 | GET/PATCH | `/api/v1/generator` | gen | offset, level, mute, texts, rate; GET also shows `test_id` |
 | POST | `/api/v1/generator/stop`, `/start` | gen | §11 |
 | GET | `/api/v1/measurement` | ana | current grade, offset, latencies, window statistics; with a sender calibration also `raw_offset_ms` and `sender_calibration_ms` |
@@ -828,8 +829,8 @@ The widget contract of Appendix B.2.
 
 ### 16.4 Probes
 
-- `/livez`: 200 while the media threads' heartbeats are younger than 5 s. A generator that finds a leftover output domain whose id is not its own returns 503. Set `MXL_OUTPUT_DOMAIN_ID` or `NMOS_SEED` to keep that id, or remove the leftover directory. The process does not delete a domain with a different id.
-- `/readyz`: 200 when the process and HTTP service are up, the output flows exist (generator: video and audio; analyzer: the result flow, when `AVSYNC_RESULT_ENABLE` is on) and, with a registry and `NMOS_ENABLE=true`, the node was listed in the Query API at least once since the start. Otherwise 503 with `reason`. A registry that is lost later does not change the code; `nmos_registered` in the body and `mxl_avsync_nmos_registry_up` show it. Analyzer readiness never depends on routing, input flows or signal: `not_routed`, `waiting` and `no_signal` are normal ready states. Their media health remains visible in `/statusz`, `/api/v1/status`, input-state metrics and the UI. Failed process health still returns 503.
+- `/livez`: 200 while the heartbeat of the process is younger than 5 s and every media thread (video writer, audio writer, analyzer, result writer) has moved in the last 10 s. A thread that hangs gives 503 with its name in `reason` and in the log (`media_thread_stalled`). A missing input, registry or controller never does, nor does the end of the process. A generator that finds a leftover output domain whose id is not its own returns 503. Set `MXL_OUTPUT_DOMAIN_ID` or `NMOS_SEED` to keep that id, or remove the leftover directory. The process does not delete a domain with a different id.
+- `/readyz`: 200 when the process and HTTP service are up, the output flows of the senders that are on exist (generator: video and audio; analyzer: the result flow, when `AVSYNC_RESULT_ENABLE` is on) and, with a registry and `NMOS_ENABLE=true`, the node was listed in the Query API at least once since the start. Otherwise 503 with `reason`. A registry that is lost later does not change the code; `nmos_registered` in the body and `mxl_avsync_nmos_registry_up` show it. Analyzer readiness never depends on routing, input flows or signal: `not_routed`, `waiting` and `no_signal` are normal ready states. Their media health remains visible in `/statusz`, `/api/v1/status`, input-state metrics and the UI. Failed process health still returns 503.
 
 ### 16.5 Metrics
 
@@ -845,6 +846,8 @@ Prefix `mxl_avsync_`. Every family is exported from the start, counters at 0 (da
 | `input_state` | gauge 1 for the state | `essence`, `state` | ana |
 | `input_resyncs_total` | counter | `essence` | ana |
 | `input_grains_skipped_total` | counter | `essence` (`video`) | ana; input grains not analysed: written invalid by the source (a missed grain), overwritten, or jumped over after a stall longer than half the flow history (2.0.4) |
+| `input_missing_samples_total` | counter | `input` (`audio`) | ana; samples per channel the analyzer jumped over because it was too late for them |
+| `sender_enabled` | gauge 0/1 | `sender` (`video`, `audio`, `result`) | both; IS-05 `master_enable`, 0 when a controller switched the sender off |
 | `events_total` | counter | `result` (`paired`, `missing_audio`, `missing_video`, `duplicate`, `ambiguous`, `out_of_range`, `quality`, `other`) | ana; every closed event counted once (2.0.4: a real counter; before it counted the last 1000 retained events). `missing_video`: an audio event (AVS2 packet or chirp) no video event claimed within its window; `quality`: paired but a part was invalid |
 | `generator_render_seconds` | histogram (buckets 1, 2, 5, 10, 20, 40, 80, 160 ms, +Inf) | | gen; picture render and v210 pack per video grain (2.0.4) |
 | `generator_render_budget_seconds` | gauge | | gen; render time per grain before the grain is late: grain period + `AVSYNC_VIDEO_LEAD_MS` (40 ms at 50p), 0 on an analyzer (2.0.6) |

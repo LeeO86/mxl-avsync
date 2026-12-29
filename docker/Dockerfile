@@ -49,6 +49,7 @@ RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     && cmake --build /src/build -j"$(nproc)" \
     && /src/build/avsync-core-tests \
     && /src/build/avsync-picture-tests
+RUN MXL_REF="${MXL_REF}" NMOS_CPP_REF="${NMOS_CPP_REF}" /src/docker/third-party.sh /third-party
 
 FROM ubuntu:24.04 AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
@@ -66,18 +67,20 @@ COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /src/build/mxl-avsync /usr/local/bin/mxl-avsync
 COPY web /usr/local/share/mxl-avsync/web
 COPY --from=build /src/web/icon.png /src/web/icon.png
+COPY --from=build /third-party/ /usr/share/doc/mxl-avsync/
 COPY LICENSE NOTICE /usr/share/doc/mxl-avsync/
 LABEL org.opencontainers.image.title="mxl-avsync" \
       org.opencontainers.image.source="https://github.com/LeeO86/mxl-avsync" \
+      org.opencontainers.image.licenses="MIT AND GPL-2.0-or-later" \
       io.dmf.mxl.revision="${MXL_REF}"
 RUN ldconfig \
+    && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/doc/mxl-avsync/ubuntu-packages.txt \
     && if ! getent passwd 1000 >/dev/null; then \
          useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin mxl; \
        fi \
     && mkdir -p /config && chown 1000:1000 /config
 USER 1000:1000
-ENV AVSYNC_STATE_DIR=/config \
-    AVSYNC_WEB_ROOT=/usr/local/share/mxl-avsync/web
+ENV AVSYNC_WEB_ROOT=/usr/local/share/mxl-avsync/web
 EXPOSE 8180 3332
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${WEB_PORT:-8180}/livez" || exit 1

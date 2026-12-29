@@ -1,7 +1,9 @@
 name: ci
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call: # container.yaml, for a version tag
 env:
   MXL_REF: 218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
   NMOS_CPP_REF: fe303849527394b03bdedc8f161f377fe458bb62
@@ -134,6 +136,8 @@ jobs:
           ./tests/integration/no-signal.sh
           python3 tests/integration/reopen.py
           python3 tests/integration/contract.py
+          python3 tests/integration/sender_enable.py
+          python3 tests/integration/liveness.py
           ./tests/integration/settings.sh
           ./tests/integration/source-image.sh
           ./tests/integration/ptp.sh

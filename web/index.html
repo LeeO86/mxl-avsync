@@ -67,6 +67,7 @@
     <span class="spacer"></span>
     <span v-if="role === 'generator' && generatorBaseline" class="pill" :class="generatorSignal.kind" data-testid="generator-status" role="status">{{ generatorSignal.label }}</span>
     <span class="pill" :class="inputKind">{{ (status.input_state || '…').replace('_', ' ') }}</span>
+    <span v-if="sendersOff" class="pill warn" data-testid="senders-off">{{ sendersOff }}</span>
     <span class="pill" :class="nmosPill==='registered' ? 'ok' : ''">{{ nmosPill }}</span>
     <span class="pill" :class="health==='live' ? 'ok' : 'bad'">{{ health }}</span>
     <span class="note">v{{ info.version || '' }} · MXL {{ (info.mxl_revision || '').slice(0, 7) }}</span>
@@ -236,6 +237,7 @@
             <dt>Live</dt><dd>{{ health }}</dd>
             <dt>Ready</dt><dd>{{ readyText }}</dd>
             <dt>Registered</dt><dd>{{ nmosPill }}</dd>
+            <template v-for="(sender, name) in status.senders" :key="name"><dt>Sender {{ name }}</dt><dd>{{ sender.writing ? 'writing' : sender.detail || 'starting' }}</dd></template>
             <dt>Clock state</dt><dd>{{ syncState }}</dd>
             <dt>Clock source</dt><dd>{{ status.ptp?.sync_source || 'unknown' }}</dd>
             <dt>Accuracy (ns)</dt><dd>{{ status.ptp?.accuracy_ns ?? 'unknown' }}</dd>
@@ -340,6 +342,11 @@ createApp({
       const used = new Set(groups.flatMap((group) => group[1]));
       const restart = Object.keys(this.config).filter((key) => !used.has(key));
       return groups.map(([name, keys]) => ({name, keys: keys.filter((key) => key in this.config)})).concat([{name:'Restart', keys: restart}]);
+    },
+    // A controller switched these senders off (IS-05 master_enable false).
+    sendersOff() {
+      const off = Object.entries(this.status.senders || {}).filter(([, sender]) => !sender.enabled).map(([name]) => name);
+      return off.length ? off.join(', ') + ' off by NMOS' : '';
     },
     nmosPill() {
       if (this.status && this.status.nmos_enable === false) return 'off';
